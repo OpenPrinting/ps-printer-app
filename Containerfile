@@ -89,6 +89,37 @@ RUN git clone --depth 1 --branch 'debian/3.22.10+dfsg0-8' \
     && install -m 0644 hplip/prnt/ps/*.ppd "$ppd_dir/" \
     && install -m 0644 hplip/COPYING hplip/debian/copyright "$license_dir/"
 
+# Supplement the Fedora Foomatic collection with the missing PostScript PPDs.
+RUN git clone --depth 1 --branch 20240504 --filter=blob:none --no-checkout \
+        https://github.com/OpenPrinting/foomatic-db.git foomatic-db \
+    && test "$(git -C foomatic-db rev-parse HEAD)" = eaad4c0d2406d4cd38a6d15e5dc93d1bc8358c30 \
+    && set -- \
+        NRG/PS/NRG-IM_370_PS.ppd \
+        NRG/PS/NRG-IM_460_PS.ppd \
+        Oki/OKB430_a.ppd \
+        Oki/OKB440_a.ppd \
+        Oki/OKC321_a110.ppd \
+        Oki/OKC331_a110.ppd \
+        Oki/OKC531_a110.ppd \
+        Ricoh/PS/Generic_PS_Printer.ppd \
+        Ricoh/PS/Ricoh-IM_370F_JPN.ppd \
+        Ricoh/PS/Ricoh-IM_370_PS.ppd \
+        Ricoh/PS/Ricoh-IM_460FTL_PS.ppd \
+        Ricoh/PS/Ricoh-IM_460F_JPN.ppd \
+        Ricoh/PS/Ricoh-IM_460_PS.ppd \
+    && { printf '/COPYING\n'; printf '/db/source/PPD/%s\n' "$@"; } \
+        | git -C foomatic-db sparse-checkout set --no-cone --stdin \
+    && git -C foomatic-db checkout --detach \
+    && ppd_dir=/build/rootfs/usr/share/ppd/foomatic-supplement \
+    && for ppd do \
+        install -d "$ppd_dir/${ppd%/*}" \
+            && install -m 0644 "foomatic-db/db/source/PPD/$ppd" "$ppd_dir/$ppd" \
+            || exit 1; \
+    done \
+    && license_dir=/build/rootfs/usr/share/licenses/ps-printer-app-foomatic \
+    && install -d "$license_dir" \
+    && install -m 0644 foomatic-db/COPYING "$license_dir/COPYING"
+
 COPY . /build/ps-printer-app
 WORKDIR /build/ps-printer-app
 RUN make -j$(nproc) && make install DESTDIR=/build/rootfs
