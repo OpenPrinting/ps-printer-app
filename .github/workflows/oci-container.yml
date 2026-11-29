@@ -34,8 +34,20 @@ jobs:
 
       - name: Smoke Test OCI Container
         run: |
-          docker run -d --name ps-test -p 8000:8000 ps-printer-app:test
+          host=ps-smoke
+          docker run -d --name ps-test -p 8000:8000 ps-printer-app:test \
+            -o "server-hostname=$host" -o server-port=8000 -o log-file=- server
+          cleanup() {
+            docker logs ps-test || true
+            docker rm -f ps-test >/dev/null || true
+          }
+          trap cleanup EXIT
           sleep 5
-          docker logs ps-test
-          curl -f -s -I http://localhost:8000/ || exit 1
-          docker stop ps-test
+
+          for request in 1 2; do
+            status=$(curl --silent --show-error --max-time 15 \
+              --noproxy "$host" --resolve "$host:8000:127.0.0.1" \
+              --output /dev/null --write-out '%{http_code}' "http://$host:8000/")
+            printf 'GET %s via published port: HTTP %s\n' "$request" "$status"
+            test "$status" = 200
+          done
