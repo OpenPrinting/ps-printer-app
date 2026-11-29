@@ -75,6 +75,20 @@ RUN git clone --depth 1 https://github.com/OpenPrinting/pappl-retrofit.git \
     && make -j$(nproc) \
     && make install
 
+# Stage the HP PostScript collection and its legacy CUPS filter.
+RUN git clone --depth 1 --branch 'debian/3.22.10+dfsg0-8' \
+        https://salsa.debian.org/printing-team/hplip.v2.git hplip \
+    && test "$(git -C hplip rev-parse HEAD)" = b08769147ef6e54da23a76645d6b8e6182717857 \
+    && ppd_dir=/build/rootfs/usr/share/ppd/hplip-ps \
+    && filter_dir=/build/rootfs/usr/lib/cups/filter \
+    && license_dir=/build/rootfs/usr/share/licenses/ps-printer-app-hplip \
+    && install -d "$ppd_dir" "$filter_dir" "$license_dir" \
+    && touch hplip/prnt/hpps/config.h \
+    && gcc -o hplip/prnt/hpps/hpps hplip/prnt/hpps/*.c -lcups \
+    && install -m 0755 hplip/prnt/hpps/hpps "$filter_dir/hpps" \
+    && install -m 0644 hplip/prnt/ps/*.ppd "$ppd_dir/" \
+    && install -m 0644 hplip/COPYING hplip/debian/copyright "$license_dir/"
+
 COPY . /build/ps-printer-app
 WORKDIR /build/ps-printer-app
 RUN make -j$(nproc) && make install DESTDIR=/build/rootfs
