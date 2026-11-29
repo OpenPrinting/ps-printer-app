@@ -38,8 +38,12 @@ RUN git clone --depth 1 --recurse-submodules https://github.com/OpenPrinting/lib
     && make -j$(nproc) \
     && make install
 
-RUN git clone --depth 1 -b v1.4.x https://github.com/michaelrsweet/pappl.git \
+RUN pappl_revision=48463f7b8c2d78cf812a8ae27c34e76d3c4a6753 \
+    && git init pappl \
     && cd pappl \
+    && git fetch --depth 1 https://github.com/michaelrsweet/pappl.git "$pappl_revision" \
+    && git checkout --detach FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "$pappl_revision" \
     && ./configure --prefix=/usr --libdir=/usr/lib64 --enable-libusb --with-dnssd=avahi \
     && make -j$(nproc) \
     && make install
