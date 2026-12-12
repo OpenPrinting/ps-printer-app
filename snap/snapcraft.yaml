@@ -1,5 +1,5 @@
 name: ps-printer-app
-base: core22
+base: core26
 version: '20240504-11'
 grade: stable
 summary: PostScript Printer Application
@@ -17,11 +17,11 @@ confinement: strict
 adopt-info: foomatic-db
 
 # Only build on the architectures supported
-architectures:
-  - build-on: amd64
-  - build-on: arm64
-  - build-on: armhf
-  - build-on: riscv64
+platforms:
+  amd64:
+  arm64:
+  armhf:
+  riscv64:
 
 apps:
   ps-printer-app-server:
@@ -87,7 +87,7 @@ parts:
       # We have libavahi-client3 already in this Snap via the "cups" part,
       # so here we do not stage it again to avoid any file clashes.
       #- libavahi-client3
-      - libpng16-16
+      - libpng16-16t64
       - libusb-1.0-0
     prime:
       - -etc/fonts
@@ -150,54 +150,6 @@ parts:
       - -snap
     after: [cups, pappl, libcupsfilters, libppd]
 
-  qpdf:
-    source: https://github.com/qpdf/qpdf/
-    source-type: git
-    source-tag: 'v11.10.1'
-    source-depth: 1
-# ext:updatesnap
-#   version-format:
-#     lower-than: '12'
-#     no-9x-revisions: true
-    plugin: cmake
-    cmake-parameters:
-      - -DCMAKE_INSTALL_PREFIX=/
-      - -DCMAKE_BUILD_RPATH_USE_ORIGIN=1
-      - -DUSE_IMPLICIT_CRYPTO=0
-      - -DREQUIRE_CRYPTO_GNUTLS=1
-      - -DSHOW_FAILED_TEST_OUTPUT=1
-      - -DCMAKE_BUILD_TYPE=RelWithDebInfo
-      - -DQTEST_COLOR=0
-    build-packages:
-      - cmake
-      - g++
-      - libjpeg-dev
-      - zlib1g-dev
-      - libgnutls28-dev
-    stage-packages:
-      - libjpeg-turbo8
-    stage:
-      # The *.la file which gets installed by "make install" contains a
-      # wrong prefix, breaking parts of this Snap which use this library
-      - -usr/lib/lib*.la
-    prime:
-      - lib/*/lib*.so*
-      - usr/lib/lib*.so*
-      - usr/lib/*/lib*.so*
-      - -etc/fonts
-      - -var
-      - -usr/include
-      - -share/man
-      - -share/doc
-      - -share/lintian
-      - -usr/share/fonts
-      - -usr/share/man
-      - -usr/share/doc
-      - -usr/share/doc-base
-      - -usr/share/lintian
-      - -usr/lib/libqpdf.a
-      - -usr/lib/libqpdf.la
-      - -usr/lib/pkgconfig
 
   ghostscript:
     #source: https://git.ghostscript.com/ghostpdl.git
@@ -224,10 +176,10 @@ parts:
       - --without-xps
       - --datarootdir=/snap/ps-printer-app/current/usr/share/
     stage-packages:
-      - libpaper1
+      - libpaper2
       - libfontconfig1
       - libfreetype6
-      - libpng16-16
+      - libpng16-16t64
     prime:
       - usr/bin/gs
       - lib/*/lib*.so*
@@ -299,7 +251,7 @@ parts:
       - libavahi-compat-libdnssd-dev
       - libdbus-1-dev
       - libfontconfig1-dev
-      - libfreetype6-dev
+      - libfreetype-dev
       - libgnutls28-dev
       - libjpeg-dev
       - libldap2-dev
@@ -313,7 +265,7 @@ parts:
       - libusb-1.0-0
       - libavahi-common3
       - libavahi-client3
-      - libicu70
+      - libicu78
     prime:
       - -etc/fonts
       - -var
@@ -336,10 +288,36 @@ parts:
       - -usr/lib/*/libicuuc.*
       - -usr/lib/*/libicui18n.*
 
+  pdfio:
+    source: https://github.com/michaelrsweet/pdfio.git
+    source-tag: 'v1.6.7'
+    source-depth: 1
+# ext:updatesnap
+#   version-format:
+#     lower-than: '2'
+#     no-9x-revisions: true
+    plugin: autotools
+    autotools-configure-parameters:
+      - --prefix=/usr
+      # Prevent the libraries from being put into lib64
+      - --libdir=/usr/lib
+    build-packages:
+      - libpng-dev
+      - zlib1g-dev
+    stage-packages:
+      - libpng16-16t64
+    stage:
+      # The *.la file which gets installed by "make install" contains a
+      # wrong prefix, breaking parts of this Snap which use this library
+      - -usr/lib/lib*.la
+    prime:
+      - usr/lib/lib*.so*
+      - usr/lib/*/lib*.so*
+
   libcupsfilters:
     source: https://github.com/OpenPrinting/libcupsfilters
     source-type: git
-    source-tag: '2.1.1'
+    source-tag: '2.2.1'
     source-depth: 1
 # ext:updatesnap
 #   version-format:
@@ -364,25 +342,24 @@ parts:
       - g++
       - sharutils
       - liblcms2-dev
-      - libpoppler-cpp-dev
       - libpng-dev
       - libjpeg-dev
-      - libtiff5-dev
+      - libtiff-dev
       - zlib1g-dev
       - libfontconfig1-dev
       - libdbus-1-dev
       - libexif-dev
+      - libjxl-dev
     stage-packages:
-      - libpoppler-cpp0v5
       - libjbig0
       - liblcms2-2
       - libnspr4
       - libnss3
       - libopenjp2-7
-      - libpoppler118
-      - libtiff5
+      - libtiff6
       - libwebp7
       - libexif12
+      - libjxl0.11
     stage:
       # The *.la file which gets installed by "make install" contains a
       # wrong prefix, breaking parts of this Snap which use this library
@@ -404,7 +381,7 @@ parts:
       - usr/lib/*/nss
       # Reported unused by snapcraft linter
       - -usr/lib/*/libssl3.*
-    after: [cups, qpdf, ghostscript]
+    after: [cups, ghostscript, pdfio]
 
   libppd:
     source: https://github.com/OpenPrinting/libppd
@@ -464,6 +441,12 @@ parts:
 #     no-9x-revisions: true
     plugin: autotools
     # To find the libraries built in this Snap
+    override-pull: |
+      set -eux
+      # Do the actual pull task
+      craftctl default
+      # Patch to fix build with GCC 15, to be removed on next upstream release of cups-filters
+      patch -p1 < $CRAFT_PROJECT_DIR/patches/fix-gcc15-ftbfs.patch
     build-environment:
       - LD_LIBRARY_PATH: "${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$CRAFT_STAGE/usr/lib"
     # We only need pdftops and foomatic-rip (for PIN-protected printing
@@ -688,7 +671,7 @@ parts:
       - libusb-1.0-0
       - libjbig0
       - liblcms2-2
-      - libtiff5
+      - libtiff6
       - libwebp7
     stage:
       - -usr/lib/ps-printer-app
