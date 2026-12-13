@@ -317,10 +317,13 @@ parts:
   libcupsfilters:
     source: https://github.com/OpenPrinting/libcupsfilters
     source-type: git
-    source-tag: '2.2.1'
+    # Temporarily built from master, as the releases lack many fixes;
+    # go back to a release tag once one has them
+    # source-tag: '2.2.1'
     source-depth: 1
 # ext:updatesnap
 #   version-format:
+#     ignore: true
 #     lower-than: '3'
 #     no-9x-revisions: true
     plugin: autotools
@@ -386,10 +389,13 @@ parts:
   libppd:
     source: https://github.com/OpenPrinting/libppd
     source-type: git
-    source-tag: '2.1.1'
+    # Temporarily built from master, as the releases lack many fixes;
+    # go back to a release tag once one has them
+    # source-tag: '2.1.1'
     source-depth: 1
 # ext:updatesnap
 #   version-format:
+#     ignore: true
 #     lower-than: '3'
 #     no-9x-revisions: true
     plugin: autotools
@@ -433,20 +439,17 @@ parts:
   cups-filters:
     source: https://github.com/OpenPrinting/cups-filters
     source-type: git
-    source-tag: '2.0.1'
+    # Temporarily built from master, as the releases lack many fixes;
+    # go back to a release tag once one has them
+    # source-tag: '2.0.1'
     source-depth: 1
 # ext:updatesnap
 #   version-format:
+#     ignore: true
 #     lower-than: '3'
 #     no-9x-revisions: true
     plugin: autotools
     # To find the libraries built in this Snap
-    override-pull: |
-      set -eux
-      # Do the actual pull task
-      craftctl default
-      # Patch to fix build with GCC 15, to be removed on next upstream release of cups-filters
-      patch -p1 < $CRAFT_PROJECT_DIR/patches/fix-gcc15-ftbfs.patch
     build-environment:
       - LD_LIBRARY_PATH: "${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$CRAFT_STAGE/usr/lib"
     # We only need pdftops and foomatic-rip (for PIN-protected printing
