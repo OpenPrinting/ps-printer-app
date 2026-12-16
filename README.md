@@ -293,141 +293,142 @@ new rules).
 You can edit the `/var/snap/ps-printer-app/common/cups/snmp.conf` file
 for configuring SNMP network printer discovery.
 
-## CLOUD-NATIVE OCI CONTAINER & SYSTEMD QUADLET (RECOMMENDED)
+## CLOUD-NATIVE OCI CONTAINER & SYSTEMD QUADLET
 
-The modern, recommended way to deploy the PostScript Printer Application on immutable Linux distributions (such as Universal Blue / Bluefin, Bazzite, Fedora Silverblue) as well as classic distributions is using standard OCI containers and systemd Quadlets.
+Build from the root of this checkout on Linux. Choose **one** of the
+three methods below. They use the host network and TCP port 8000.
+Run the commands as a regular user on a trusted network.
 
-### Key Architectural Highlights
+For network discovery, the host needs a running Avahi daemon and a
+system bus at `/run/dbus/system_bus_socket`. The container uses the
+host's Avahi service to advertise its queues. The application runs
+with your UID and GID and uses the image's `lp` group for access to
+printer files and backends.
 
-- **Universal & Rootless**: Built on a minimal Fedora base (`quay.io/fedora/fedora-minimal:41`), running rootless as an unprivileged user (`1001:lp`).
-- **Host D-Bus Socket Sharing**: Rather than running redundant internal `dbus-daemon` and `avahi-daemon` instances inside the container, the container mounts `/run/dbus/system_bus_socket`. The application communicates directly with the host's Avahi daemon for mDNS/DNS-SD registration without network or daemon collisions.
-- **Declarative Systemd Management**: Integrates natively with Podman Quadlets (`.container` files), allowing systemd to manage container lifecycle, restarts, dependencies, and autostart on boot.
-- **Bleeding-Edge Dependency Stack**: Compiles against upstream `libcups` (3.x), `pappl` (v1.4.x stable branch), `pdfio`, `libcupsfilters`, `libppd`, and `pappl-retrofit`.
+**Check host policy before installing.** On Fedora and openSUSE
+Tumbleweed or Leap 16, SELinux can block both Podman and Docker from
+using the host bus. On Ubuntu and Mint, Docker's default AppArmor
+profile can block Avahi. In those cases the web page may work while
+the queue stays invisible. The examples keep confinement enabled.
+Ask your administrator about an application-specific policy if needed.
 
----
+**Upgrading?** The examples assume a first install. The Quadlet command
+overwrites the installed unit. Stop the old service and back up the unit,
+image and both volumes first. The `ps-printer-app-data` volume contains
+queue settings and uploaded PPDs. The `ps-printer-app-spool` volume
+holds jobs. Rebuilding the image does not change ownership or permissions
+inside existing volumes. Test with copies under different volume names.
+Substitute both names in the installed unit **before** reloading systemd,
+or in the direct run command. Keep the originals for rollback.
 
-### Deploying with Systemd Quadlet (Universal Blue / Bluefin / Fedora Silverblue)
+### Rootless Podman with systemd Quadlet
 
-Systemd Quadlet is the declarative, systemd-native way to run Podman containers on modern Linux desktops.
-
-#### 1. Install the Quadlet File
-
-Copy the provided Quadlet configuration to your user systemd directory:
+Use a user session with Quadlet and cgroups v2. Build the image locally
+and set `Image=` in the installed copy to match. The registry's
+`latest` tag may refer to a different build.
 
 ```sh
-mkdir -p ~/.config/containers/systemd/
-cp packaging/quadlet/ps-printer-app.container ~/.config/containers/systemd/
-```
-
-*(For a system-wide service across all users, copy to `/etc/containers/systemd/` instead).*
-
-> [!NOTE]
-> **Image reference:** The Quadlet file defaults to `Image=ghcr.io/openprinting/ps-printer-app:latest`. If you built the container image locally with the tag `ps-printer-app:latest`, update the `Image=` line in `~/.config/containers/systemd/ps-printer-app.container` to `Image=localhost/ps-printer-app:latest` (or `ps-printer-app:latest`).
-
-#### 2. Reload and Start the Service
-
-Tell systemd to generate the service and start it:
-
-```sh
-# Reload systemd generator to create the service
+podman build -f Containerfile -t localhost/ps-printer-app:local .
+mkdir -p "$HOME/.config/containers/systemd"
+sed 's|^Image=.*|Image=localhost/ps-printer-app:local|' \
+    packaging/quadlet/ps-printer-app.container \
+    > "$HOME/.config/containers/systemd/ps-printer-app.container"
 systemctl --user daemon-reload
-
-# Start the Printer Application
-systemctl --user start ps-printer-app
-
-# Check status
-systemctl --user status ps-printer-app
+systemctl --user start ps-printer-app.service
+systemctl --user status ps-printer-app.service
 ```
 
-#### 3. Enable Autostart on Boot
+Install this unit only in the **user** manager. It supplies your UID
+and GID through `%U` and `%G`. Quadlet processes `WantedBy=default.target`
+during reload, so the service starts at subsequent logins.
 
-To start the container automatically on system login:
+The first start can take several minutes while Podman prepares the
+image for your user namespace. The unit has no startup deadline.
+Check progress from another terminal with
+`journalctl --user -fu ps-printer-app.service`. To verify which image
+is running, compare the two IDs.
 
 ```sh
-systemctl --user enable ps-printer-app
+podman image inspect --format '{{.Id}}' localhost/ps-printer-app:local
+podman container inspect --format '{{.Image}}' ps-printer-app
 ```
 
----
+### Rootless Podman without Quadlet
 
-### Running Directly with Podman or Docker CLI
-
-If you are not using Quadlets, you can build and run the container directly with Podman or Docker:
-
-#### 1. Build the Container Image
+For example, on Debian 12 with Podman 4.3, run the container directly.
 
 ```sh
-# Using Podman
-podman build -f Containerfile -t ps-printer-app:latest .
-
-# Using Docker
-docker build -f Containerfile -t ps-printer-app:latest .
-```
-
-#### 2. Run the Container
-
-Create named volumes for persistence:
-
-```sh
-podman volume create ps-printer-app-data
-podman volume create ps-printer-app-spool
-```
-
-Start the container with host network and device access:
-
-```sh
-podman run -d \
-    --name ps-printer-app \
-    --network host \
-    --cap-drop=ALL \
-    --device /dev/bus/usb:/dev/bus/usb:rwm \
+podman build -f Containerfile -t localhost/ps-printer-app:local .
+podman run -d --name ps-printer-app --network host --cap-drop=ALL \
+    --userns=keep-id --user "$(id -u):$(id -g)" --group-add lp \
+    --tmpfs /var/run/ps-printer-app \
     -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro \
     -v ps-printer-app-data:/var/lib/ps-printer-app \
     -v ps-printer-app-spool:/var/spool/ps-printer-app \
-    ps-printer-app:latest
+    localhost/ps-printer-app:local
 ```
 
-*(Replace `podman` with `docker` if using Docker).*
+### Rootful Docker on Linux
 
-#### Explanation of Flags:
-- `--network host`: Required for discovering network printers via DNS-SD/mDNS and SNMP broadcasts.
-- `--cap-drop=ALL`: Drops all unnecessary Linux capabilities, ensuring the container runs strictly with least privilege as unprivileged user `1001:lp`.
-- `--device /dev/bus/usb`: Passes USB printer devices into the container with read/write permissions.
-- `-v /run/dbus/system_bus_socket:...`: Shares the host system D-Bus socket so PAPPL/libcups can register IPP services with host Avahi.
-- `-v ps-printer-app-data:/var/lib/ps-printer-app`: Persists configured printer settings and user-uploaded PPD files across container restarts.
-- `-v ps-printer-app-spool:/var/spool/ps-printer-app`: Persists print queue spool files across container restarts.
+Use a regular account with access to the Docker daemon. Running the
+whole command as root would select UID 0 for the application.
 
-> [!TIP]
-> **Host D-Bus and AppArmor (Ubuntu / Debian / Linux Mint with Docker):**
-> On distributions using AppArmor (such as Ubuntu, Debian, or Linux Mint), Docker's default AppArmor profile (`docker-default`) restricts container access to the host D-Bus socket (`/run/dbus/system_bus_socket`), and the host D-Bus daemon will reject unmapped container UIDs (`1001`).
-> If testing on Ubuntu or Linux Mint with rootful Docker, pass `--security-opt apparmor=unconfined --user $(id -u):$(id -g)` so the container authenticates as your host user, or use **Podman** (which handles user namespaces rootlessly out-of-the-box on immutable systems like Universal Blue / Bluefin and Fedora Silverblue).
-
----
-
-### Setting Up Printers & Web Interface
-
-Once running, access the web administration interface at:
-
-```text
-http://localhost:8000/
+```sh
+docker build -f Containerfile -t ps-printer-app:local .
+docker run -d --name ps-printer-app --network host --cap-drop=ALL \
+    --user "$(id -u):$(id -g)" --group-add lp \
+    --tmpfs /var/run/ps-printer-app \
+    -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro \
+    -v ps-printer-app-data:/var/lib/ps-printer-app \
+    -v ps-printer-app-spool:/var/spool/ps-printer-app \
+    ps-printer-app:local
 ```
 
-1. **Auto-Discovered Printers**: Network printers (via DNS-SD) and connected USB printers will be discovered automatically. Click **Add Printer** to set up a queue.
-2. **Adding Custom PPD Files**:
-   - In the web interface, go to the **Add PPD files** section to upload manufacturer PPDs directly through your browser.
-   - Uploaded PPDs are stored in `/var/lib/ps-printer-app/ppd/` inside the container and persisted across restarts via the `ps-printer-app-data` volume.
-3. **Mounting Existing Host PPD Directories**:
-   You can also mount an existing collection of PPD files into the container by adding a bind mount:
-   ```sh
-   -v /path/to/my/ppds:/usr/share/ppd/custom:ro
-   ```
+### Optional devices and PPDs
 
----
+The Quadlet skips the USB device mapping if `/dev/bus/usb` is absent.
+For direct runs, add `--device /dev/bus/usb:/dev/bus/usb:rwm` before
+the image name only if you need USB and the path exists. Your account
+also needs access to the printer. To supply an existing PPD collection,
+add `-v /path/to/my/ppds:/usr/share/ppd/custom:ro` before the image name.
 
-### Notes for Developers & Maintainers
+### Check printing, discovery and persistence
 
-- **PAPPL Version Compatibility**: The container builds against `https://github.com/michaelrsweet/pappl.git` tracking branch `v1.4.x`. `pappl-retrofit` officially targets the stable PAPPL 1.4.x ABI. When PAPPL 2.0.x reaches its first stable release and `pappl-retrofit` callback signatures are aligned upstream, the container will switch to tracking PAPPL 2.x.
-- **Dual CUPS Compatibility**: `ps-printer-app.c` maintains dual compatibility across CUPS versions using preprocessor macros (`#if CUPS_VERSION_MAJOR >= 3`). This ensures that the application compiles cleanly against both `libcups3` (used in this OCI container) and `libcups2` (used in existing Snapcraft builds).
-- **Smoke Testing in CI**: The `.github/workflows/oci-container.yml` workflow builds the multi-stage image using Docker Buildx and executes an automated smoke test verifying HTTP `200 OK` on port 8000.
+1. Open <http://localhost:8000/> and choose **Add Printer**. Give the
+   queue a unique name. If the device is missing, enter its URI manually.
+   For a PostScript printer that accepts raw TCP, use a URI such as
+   `socket://192.0.2.10:9100`, replacing the address with the printer's.
+   Select the matching driver. For a custom driver, upload its PPD on
+   **Add PPD files** before creating the queue.
+2. From a second machine on the same network, run
+   `avahi-browse -rt _ipp._tcp`. Look for the new queue on the
+   application host, port 8000. The printer may advertise its own
+   service separately. Select the application's queue and print a
+   test page from the second machine. Check that the job completed
+   in the web interface and that the page reached the printer.
+3. Restart with `systemctl --user restart ps-printer-app.service`,
+   `podman restart ps-printer-app` or `docker restart ps-printer-app`,
+   depending on your installation. Check that the queue and any uploaded
+   PPD are still available. Find the queue again and print from the
+   second machine without adding the printer again.
+
+If discovery fails, check host Avahi, multicast DNS on the LAN and the
+service journal or `podman logs ps-printer-app` / `docker logs ps-printer-app`.
+Check the host logs for SELinux or AppArmor denials from startup
+through shutdown.
+
+If jobs fail or queues disappear, check write access to the mounted
+data, `ppd` and spool directories. To roll back, stop the new instance,
+restore the previous image and unit with the original volumes, reload
+the user manager if using Quadlet, and start the previous version.
+
+### Notes for maintainers
+
+The Containerfile builds against libcups 3 and pins PAPPL to
+[`48463f7`](https://github.com/michaelrsweet/pappl/commit/48463f7b8c2d78cf812a8ae27c34e76d3c4a6753).
+The app also supports CUPS 2. The OCI smoke test checks for HTTP 200
+on two separate connections. Testing queue advertisement requires a
+host running Avahi and a second client on the LAN.
 
 ---
 

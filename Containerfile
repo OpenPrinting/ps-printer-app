@@ -154,9 +154,13 @@ COPY --from=builder /build/rootfs/ /
 
 RUN ldconfig
 
+# A host UID can write through the image's lp group. Inherit that group
+# in new subdirectories, including those created under the PPD directory.
 RUN useradd -r -u 1001 -g lp -d /var/run/ps-printer-app -s /sbin/nologin printer-app \
-    && mkdir -p /var/run/ps-printer-app /var/spool/ps-printer-app /var/lib/ps-printer-app \
-    && chown -R 1001:lp /var/run/ps-printer-app /var/spool/ps-printer-app /var/lib/ps-printer-app
+    && mkdir -p /var/run/ps-printer-app /var/spool/ps-printer-app /var/lib/ps-printer-app/ppd \
+    && chown -R 1001:lp /var/run/ps-printer-app /var/spool/ps-printer-app /var/lib/ps-printer-app \
+    && chmod 2775 /var/run/ps-printer-app /var/spool/ps-printer-app \
+                  /var/lib/ps-printer-app /var/lib/ps-printer-app/ppd
 
 # Fedora reserves some CUPS backends for root. Grant the printer app's group
 # access to its own copies while preserving the packaged executables.

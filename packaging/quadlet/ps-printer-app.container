@@ -8,7 +8,14 @@ Wants=network-online.target
 Image=ghcr.io/openprinting/ps-printer-app:latest
 ContainerName=ps-printer-app
 Network=host
-AddDevice=/dev/bus/usb:/dev/bus/usb:rwm
+# Run as the login user so the host system bus sees the same UID.
+UserNS=keep-id
+User=%U
+Group=%G
+# Quadlet 4.9 lacks GroupAdd=.
+PodmanArgs=--group-add=lp
+Tmpfs=/var/run/ps-printer-app
+AddDevice=-/dev/bus/usb:/dev/bus/usb:rwm
 Volume=/run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro
 Volume=ps-printer-app-data:/var/lib/ps-printer-app
 Volume=ps-printer-app-spool:/var/spool/ps-printer-app
@@ -17,7 +24,8 @@ DropCapability=ALL
 [Service]
 Restart=on-failure
 RestartSec=5s
-TimeoutStartSec=60s
+# Preparing the image for keep-id can take several minutes on first use.
+TimeoutStartSec=infinity
 
 [Install]
 WantedBy=default.target
