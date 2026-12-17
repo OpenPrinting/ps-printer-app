@@ -306,12 +306,23 @@ and multicast DNS on the LAN. The application runs with your UID
 and GID and uses the image's `lp` group for access to printer files
 and backends.
 
-**Check host policy before installing.** On Fedora and openSUSE
-Tumbleweed or Leap 16, SELinux can block both Podman and Docker from
-using the host bus. On Ubuntu and Mint, Docker's default AppArmor
-profile can block Avahi. In those cases the web page may work while
-the queue stays invisible. The examples keep confinement enabled.
-Ask your administrator about an application-specific policy if needed.
+**Host security policy.** The application registers its queues with
+the host's Avahi daemon over the system bus. Two default policies block
+that, and the web page then works while the queue stays invisible:
+
+- **SELinux** (Fedora, Silverblue, Kinoite, Universal Blue images such
+  as Bluefin, Aurora and Bazzite, openSUSE Tumbleweed and Leap 16):
+  the default container type `container_t` may not write to the host's
+  system bus socket. The Quadlet and both run examples therefore turn
+  off SELinux labelling for this one container
+  (`SecurityLabelDisable=true`, `--security-opt label=disable`). The
+  container still runs without root, as your user, with all
+  capabilities dropped. On hosts without SELinux the option has no
+  effect.
+- **AppArmor with D-Bus mediation** (Ubuntu, Linux Mint): Docker's
+  default profile denies the bus call that starts DNS-SD. Load the
+  narrow profile shipped in `packaging/apparmor/` as described under
+  Docker below. Rootless Podman is not affected.
 
 **First installation only.** The commands below reuse a local image
 tag and named volumes. The Quadlet example overwrites any existing
@@ -322,17 +333,15 @@ container. Save the previous image under a separate tag and back up
 the unit and both volumes. `ps-printer-app-data` holds queue settings
 and uploaded PPDs. `ps-printer-app-spool` holds jobs.
 
-Test with copies of both volumes under new names. Substitute the names
-in the unit before reloading systemd or in the direct run command.
-If you keep the stopped container for rollback, choose a different
-`--name` or `ContainerName=` for the trial and use it in later commands.
-
-Copies can retain permissions that prevent a different UID from saving
-changes. Check that the application can read existing PPDs and write
-to its state file and the data, PPD and spool directories. If any
-check fails, stop and correct access on the copies only. Keep the
-originals for rollback. Verify a saved queue change and print again
-after restart before switching over.
+Earlier images ran the application as UID 1001, so existing volumes
+belong to that UID. With Podman, the `U` option on both volumes gives
+them to your user at the next start, so the Quadlet and the
+`podman run` example below take over old volumes without extra steps.
+With Docker, change the owner once before the first start of the new
+container (shown under Docker below). Afterwards, check that existing
+queues are listed, save a queue change and print again after a restart.
+To keep the old volumes for rollback, test with copies under new names
+and substitute those names in the unit or run command.
 
 ### Rootless Podman with systemd Quadlet
 
@@ -369,19 +378,21 @@ podman container inspect --format '{{.Image}}' ps-printer-app
 
 ### Rootless Podman without Quadlet
 
-To run without systemd, use the same identity and temporary mount
-as the Quadlet. The `U` option gives the application ownership of
-its private runtime directory. Use it only on the temporary mount.
-On a persistent volume it can change ownership of existing files.
+To run without systemd, use the same identity, mounts and security
+options as the Quadlet. The `U` option gives your user ownership of
+the runtime directory and of the two named volumes, which only this
+application uses. Don't add `U` to bind mounts of host directories
+that other programs use, such as a shared PPD collection.
 
 ```sh
 podman build -f Containerfile -t localhost/ps-printer-app:local . &&
 podman run -d --name ps-printer-app --network host --cap-drop=ALL \
     --userns=keep-id --user "$(id -u):$(id -g)" --group-add lp \
+    --security-opt label=disable \
     --tmpfs /var/run/ps-printer-app:rw,U,mode=0700 \
     -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro \
-    -v ps-printer-app-data:/var/lib/ps-printer-app \
-    -v ps-printer-app-spool:/var/spool/ps-printer-app \
+    -v ps-printer-app-data:/var/lib/ps-printer-app:U \
+    -v ps-printer-app-spool:/var/spool/ps-printer-app:U \
     localhost/ps-printer-app:local
 ```
 
@@ -392,10 +403,42 @@ whole command as root would select UID 0 for the application.
 The temporary mount hides the image's working directory. Give it the
 same UID and GID as the application so it can write there.
 
+On Ubuntu and Linux Mint, install the AppArmor profile first. It is
+Docker's default profile plus access to the bus daemon and Avahi only.
+AppArmor loads it again at boot.
+
 ```sh
-docker build -f Containerfile -t ps-printer-app:local . &&
+sudo install -m 0644 packaging/apparmor/docker-ps-printer-app /etc/apparmor.d/ &&
+sudo apparmor_parser -r -W /etc/apparmor.d/docker-ps-printer-app
+```
+
+On those hosts, add `--security-opt apparmor=docker-ps-printer-app`
+to the `docker run` command below, before the image name. Other
+distributions don't need it.
+
+Build the image:
+
+```sh
+docker build -f Containerfile -t ps-printer-app:local .
+```
+
+If you are upgrading volumes from an earlier image, give them to your
+user once before starting the new container:
+
+```sh
+docker run --rm --user 0 --security-opt label=disable --entrypoint chown \
+    -v ps-printer-app-data:/var/lib/ps-printer-app \
+    -v ps-printer-app-spool:/var/spool/ps-printer-app \
+    ps-printer-app:local -R "$(id -u):$(id -g)" \
+    /var/lib/ps-printer-app /var/spool/ps-printer-app
+```
+
+Start the container:
+
+```sh
 docker run -d --name ps-printer-app --network host --cap-drop=ALL \
     --user "$(id -u):$(id -g)" --group-add lp \
+    --security-opt label=disable \
     --tmpfs "/var/run/ps-printer-app:rw,uid=$(id -u),gid=$(id -g),mode=0700" \
     -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro \
     -v ps-printer-app-data:/var/lib/ps-printer-app \
@@ -437,8 +480,10 @@ add `-v /path/to/my/ppds:/usr/share/ppd/custom:ro` before the image name.
 
 If discovery fails, check host Avahi, multicast DNS on the LAN and the
 service journal or `podman logs ps-printer-app` / `docker logs ps-printer-app`.
-Check the host logs for SELinux or AppArmor denials from startup
-through shutdown.
+`Unable to initialize DNS-SD: Access denied` means a security policy
+blocked the system bus. Check the host logs for SELinux
+(`ausearch -m avc -ts recent`) or AppArmor (`journalctl -k | grep DENIED`)
+denials and compare the security options with the examples above.
 
 If jobs fail or queues disappear, check write access to the runtime
 directory (`/var/run/ps-printer-app`), saved state file, data, `ppd`
@@ -453,8 +498,10 @@ The Containerfile builds against libcups 3 and pins PAPPL to
 The app also supports CUPS 2. The OCI smoke test checks for HTTP 200
 on two separate connections. Testing queue advertisement requires a
 host running Avahi and a second client on the LAN. When changing
-users, groups or mounts, keep the Quadlet and both run examples in
-sync. Repeat the print and restart checks with a UID other than 1001.
+users, groups, mounts or security options, keep the Quadlet, both run
+examples and `packaging/apparmor/docker-ps-printer-app` in sync.
+Repeat the print and restart checks with a UID other than 1001, on an
+SELinux host and on Ubuntu with Docker.
 
 ---
 

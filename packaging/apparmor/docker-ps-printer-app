@@ -1,0 +1,46 @@
+# AppArmor profile for the PostScript Printer Application under rootful Docker.
+#
+# Docker's default profile (docker-default) denies D-Bus messages on hosts
+# whose bus enforces AppArmor (Ubuntu, Linux Mint), so the application can't
+# register its queue with Avahi. This profile is docker-default plus access
+# to the bus daemon and Avahi only.
+#
+# Install: sudo install -m 0644 packaging/apparmor/docker-ps-printer-app /etc/apparmor.d/
+#          sudo apparmor_parser -r -W /etc/apparmor.d/docker-ps-printer-app
+# Use:     docker run --security-opt apparmor=docker-ps-printer-app ...
+
+#include <tunables/global>
+
+profile docker-ps-printer-app flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  network,
+  capability,
+  file,
+  umount,
+  signal (receive) peer=unconfined,
+  signal (receive) peer=runc,
+  signal (send,receive) peer=docker-ps-printer-app,
+
+  deny @{PROC}/* w,
+  deny @{PROC}/{[^1-9],[^1-9][^0-9],[^1-9s][^0-9y][^0-9s],[^1-9][^0-9][^0-9][^0-9/]*}/** w,
+  deny @{PROC}/sys/[^k]** w,
+  deny @{PROC}/sys/kernel/{?,??,[^s][^h][^m]**} w,
+  deny @{PROC}/sysrq-trigger rwklx,
+  deny @{PROC}/kcore rwklx,
+  deny mount,
+  deny /sys/[^f]*/** wklx,
+  deny /sys/f[^s]*/** wklx,
+  deny /sys/fs/[^c]*/** wklx,
+  deny /sys/fs/c[^g]*/** wklx,
+  deny /sys/fs/cg[^r]*/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/devices/virtual/powercap/** rwklx,
+  deny /sys/kernel/security/** rwklx,
+  ptrace (trace,read,tracedby,readby) peer=docker-ps-printer-app,
+
+  # Talk to the bus daemon and to Avahi, nothing else on the system bus.
+  dbus (send) bus=system path=/org/freedesktop/DBus interface=org.freedesktop.DBus peer=(name=org.freedesktop.DBus),
+  dbus (send) bus=system peer=(name=org.freedesktop.Avahi),
+  dbus (receive) bus=system peer=(label=unconfined),
+}
