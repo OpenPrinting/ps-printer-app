@@ -414,9 +414,11 @@ add `-v /path/to/my/ppds:/usr/share/ppd/custom:ro` before the image name.
 ### Check printing, discovery and persistence
 
 1. Open <http://localhost:8000/> and choose **Add Printer**. Give the
-   queue a unique name. If the device is missing, enter its URI manually.
-   For a PostScript printer that accepts raw TCP, use a URI such as
-   `socket://192.0.2.10:9100`, replacing the address with the printer's.
+   queue a unique name. If your raw TCP PostScript printer isn't listed,
+   choose **Network Printer** under **Device**. In **Hostname/IP Address**,
+   enter the printer's hostname or IP address without the `socket://`
+   prefix. For example, use `192.0.2.10` for the default port (9100)
+   or `192.0.2.10:9101` if the printer uses port 9101.
    Select the matching driver. For a custom driver, upload its PPD on
    **Add PPD files** before creating the queue.
 2. From a second machine on the same network, run
