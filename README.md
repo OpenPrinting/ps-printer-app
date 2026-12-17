@@ -341,13 +341,13 @@ and set `Image=` in the installed copy to match. The registry's
 `latest` tag may refer to a different build.
 
 ```sh
-podman build -f Containerfile -t localhost/ps-printer-app:local .
-mkdir -p "$HOME/.config/containers/systemd"
+podman build -f Containerfile -t localhost/ps-printer-app:local . &&
+mkdir -p "$HOME/.config/containers/systemd" &&
 sed 's|^Image=.*|Image=localhost/ps-printer-app:local|' \
     packaging/quadlet/ps-printer-app.container \
-    > "$HOME/.config/containers/systemd/ps-printer-app.container"
-systemctl --user daemon-reload
-systemctl --user start ps-printer-app.service
+    > "$HOME/.config/containers/systemd/ps-printer-app.container" &&
+systemctl --user daemon-reload &&
+systemctl --user start ps-printer-app.service &&
 systemctl --user status ps-printer-app.service
 ```
 
@@ -375,7 +375,7 @@ its private runtime directory. Use it only on the temporary mount.
 On a persistent volume it can change ownership of existing files.
 
 ```sh
-podman build -f Containerfile -t localhost/ps-printer-app:local .
+podman build -f Containerfile -t localhost/ps-printer-app:local . &&
 podman run -d --name ps-printer-app --network host --cap-drop=ALL \
     --userns=keep-id --user "$(id -u):$(id -g)" --group-add lp \
     --tmpfs /var/run/ps-printer-app:rw,U,mode=0700 \
@@ -393,7 +393,7 @@ The temporary mount hides the image's working directory. Give it the
 same UID and GID as the application so it can write there.
 
 ```sh
-docker build -f Containerfile -t ps-printer-app:local .
+docker build -f Containerfile -t ps-printer-app:local . &&
 docker run -d --name ps-printer-app --network host --cap-drop=ALL \
     --user "$(id -u):$(id -g)" --group-add lp \
     --tmpfs "/var/run/ps-printer-app:rw,uid=$(id -u),gid=$(id -g),mode=0700" \

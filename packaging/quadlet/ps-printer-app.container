@@ -5,6 +5,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Container]
+# The registry's latest tag can point to a Rockcraft build. For a local
+# Containerfile build, follow the README to override Image= before starting.
 Image=ghcr.io/openprinting/ps-printer-app:latest
 ContainerName=ps-printer-app
 Network=host
