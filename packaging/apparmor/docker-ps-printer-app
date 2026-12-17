@@ -9,10 +9,12 @@
 #          sudo apparmor_parser -r -W /etc/apparmor.d/docker-ps-printer-app
 # Use:     docker run --security-opt apparmor=docker-ps-printer-app ...
 
-#include <tunables/global>
+abi <abi/3.0>,
+
+include <tunables/global>
 
 profile docker-ps-printer-app flags=(attach_disconnected,mediate_deleted) {
-  #include <abstractions/base>
+  include <abstractions/base>
 
   network,
   capability,
