@@ -299,11 +299,12 @@ Build from the root of this checkout on Linux. Choose **one** of the
 three methods below. They use the host network and TCP port 8000.
 Run the commands as a regular user on a trusted network.
 
-For network discovery, the host needs a running Avahi daemon and a
-system bus at `/run/dbus/system_bus_socket`. The container uses the
-host's Avahi service to advertise its queues. The application runs
-with your UID and GID and uses the image's `lp` group for access to
-printer files and backends.
+All three examples mount the host's system bus socket. Check that
+`test -S /run/dbus/system_bus_socket` succeeds before starting.
+For network discovery, the host also needs a running Avahi daemon
+and multicast DNS on the LAN. The application runs with your UID
+and GID and uses the image's `lp` group for access to printer files
+and backends.
 
 **Check host policy before installing.** On Fedora and openSUSE
 Tumbleweed or Leap 16, SELinux can block both Podman and Docker from
@@ -312,14 +313,26 @@ profile can block Avahi. In those cases the web page may work while
 the queue stays invisible. The examples keep confinement enabled.
 Ask your administrator about an application-specific policy if needed.
 
-**Upgrading?** The examples assume a first install. The Quadlet command
-overwrites the installed unit. Stop the old service and back up the unit,
-image and both volumes first. The `ps-printer-app-data` volume contains
-queue settings and uploaded PPDs. The `ps-printer-app-spool` volume
-holds jobs. Rebuilding the image does not change ownership or permissions
-inside existing volumes. Test with copies under different volume names.
-Substitute both names in the installed unit **before** reloading systemd,
-or in the direct run command. Keep the originals for rollback.
+**First installation only.** The commands below reuse a local image
+tag and named volumes. The Quadlet example overwrites any existing
+unit at the same path.
+
+**Upgrading?** Drain the print queue and stop the old service or
+container. Save the previous image under a separate tag and back up
+the unit and both volumes. `ps-printer-app-data` holds queue settings
+and uploaded PPDs. `ps-printer-app-spool` holds jobs.
+
+Test with copies of both volumes under new names. Substitute the names
+in the unit before reloading systemd or in the direct run command.
+If you keep the stopped container for rollback, choose a different
+`--name` or `ContainerName=` for the trial and use it in later commands.
+
+Copies can retain permissions that prevent a different UID from saving
+changes. Check that the application can read existing PPDs and write
+to its state file and the data, PPD and spool directories. If any
+check fails, stop and correct access on the copies only. Keep the
+originals for rollback. Verify a saved queue change and print again
+after restart before switching over.
 
 ### Rootless Podman with systemd Quadlet
 
@@ -344,6 +357,7 @@ during reload, so the service starts at subsequent logins.
 
 The first start can take several minutes while Podman prepares the
 image for your user namespace. The unit has no startup deadline.
+The unit can become active before the web interface responds.
 Check progress from another terminal with
 `journalctl --user -fu ps-printer-app.service`. To verify which image
 is running, compare the two IDs.
@@ -355,13 +369,16 @@ podman container inspect --format '{{.Image}}' ps-printer-app
 
 ### Rootless Podman without Quadlet
 
-For example, on Debian 12 with Podman 4.3, run the container directly.
+To run without systemd, use the same identity and temporary mount
+as the Quadlet. The `U` option gives the application ownership of
+its private runtime directory. Use it only on the temporary mount.
+On a persistent volume it can change ownership of existing files.
 
 ```sh
 podman build -f Containerfile -t localhost/ps-printer-app:local .
 podman run -d --name ps-printer-app --network host --cap-drop=ALL \
     --userns=keep-id --user "$(id -u):$(id -g)" --group-add lp \
-    --tmpfs /var/run/ps-printer-app \
+    --tmpfs /var/run/ps-printer-app:rw,U,mode=0700 \
     -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro \
     -v ps-printer-app-data:/var/lib/ps-printer-app \
     -v ps-printer-app-spool:/var/spool/ps-printer-app \
@@ -372,12 +389,14 @@ podman run -d --name ps-printer-app --network host --cap-drop=ALL \
 
 Use a regular account with access to the Docker daemon. Running the
 whole command as root would select UID 0 for the application.
+The temporary mount hides the image's working directory. Give it the
+same UID and GID as the application so it can write there.
 
 ```sh
 docker build -f Containerfile -t ps-printer-app:local .
 docker run -d --name ps-printer-app --network host --cap-drop=ALL \
     --user "$(id -u):$(id -g)" --group-add lp \
-    --tmpfs /var/run/ps-printer-app \
+    --tmpfs "/var/run/ps-printer-app:rw,uid=$(id -u),gid=$(id -g),mode=0700" \
     -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro \
     -v ps-printer-app-data:/var/lib/ps-printer-app \
     -v ps-printer-app-spool:/var/spool/ps-printer-app \
@@ -401,24 +420,27 @@ add `-v /path/to/my/ppds:/usr/share/ppd/custom:ro` before the image name.
    Select the matching driver. For a custom driver, upload its PPD on
    **Add PPD files** before creating the queue.
 2. From a second machine on the same network, run
-   `avahi-browse -rt _ipp._tcp`. Look for the new queue on the
-   application host, port 8000. The printer may advertise its own
-   service separately. Select the application's queue and print a
-   test page from the second machine. Check that the job completed
-   in the web interface and that the page reached the printer.
+   `avahi-browse -rt _ipp._tcp` with Avahi installed. Look for the
+   queue on the application host, port 8000. Check the resource path
+   (`rp`) and note the queue UUID so you can identify it after restart.
+   The physical printer may also advertise its own service.
+   Print a test page from the second machine through the application's
+   queue. Check that the web interface shows a completed job and
+   that the page reached the printer.
 3. Restart with `systemctl --user restart ps-printer-app.service`,
    `podman restart ps-printer-app` or `docker restart ps-printer-app`,
    depending on your installation. Check that the queue and any uploaded
-   PPD are still available. Find the queue again and print from the
-   second machine without adding the printer again.
+   PPD are still available. Find the same queue UUID and print from
+   the second machine again without re-adding the printer.
 
 If discovery fails, check host Avahi, multicast DNS on the LAN and the
 service journal or `podman logs ps-printer-app` / `docker logs ps-printer-app`.
 Check the host logs for SELinux or AppArmor denials from startup
 through shutdown.
 
-If jobs fail or queues disappear, check write access to the mounted
-data, `ppd` and spool directories. To roll back, stop the new instance,
+If jobs fail or queues disappear, check write access to the runtime
+directory (`/var/run/ps-printer-app`), saved state file, data, `ppd`
+and spool directories. To roll back, stop the new instance,
 restore the previous image and unit with the original volumes, reload
 the user manager if using Quadlet, and start the previous version.
 
@@ -428,7 +450,9 @@ The Containerfile builds against libcups 3 and pins PAPPL to
 [`48463f7`](https://github.com/michaelrsweet/pappl/commit/48463f7b8c2d78cf812a8ae27c34e76d3c4a6753).
 The app also supports CUPS 2. The OCI smoke test checks for HTTP 200
 on two separate connections. Testing queue advertisement requires a
-host running Avahi and a second client on the LAN.
+host running Avahi and a second client on the LAN. When changing
+users, groups or mounts, keep the Quadlet and both run examples in
+sync. Repeat the print and restart checks with a UID other than 1001.
 
 ---
 
