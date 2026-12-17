@@ -318,7 +318,8 @@ that, and the web page then works while the queue stays invisible:
   (`SecurityLabelDisable=true`, `--security-opt label=disable`). The
   container still runs without root, as your user, with all
   capabilities dropped. On hosts without SELinux the option has no
-  effect.
+  effect. To keep SELinux confinement instead, see
+  "Optional: keep SELinux confinement" below.
 - **AppArmor with D-Bus mediation** (Ubuntu, Linux Mint): Docker's
   default profile denies the bus call that starts DNS-SD. Load the
   narrow profile shipped in `packaging/apparmor/` as described under
@@ -446,6 +447,31 @@ docker run -d --name ps-printer-app --network host --cap-drop=ALL \
     ps-printer-app:local
 ```
 
+### Optional: keep SELinux confinement
+
+Instead of turning labelling off, SELinux hosts can run the container
+in a dedicated type, `ps_printer_app_t`. It is the default container
+type plus access to the system bus and Avahi only; other containers
+are unchanged. Install the module once. It needs only
+container-selinux, which these hosts already have, and works on Fedora
+Atomic and Universal Blue images without layering packages.
+
+```sh
+sudo semodule -i packaging/selinux/ps_printer_app.cil
+```
+
+Then replace `SecurityLabelDisable=true` with
+`SecurityLabelType=ps_printer_app_t` in the installed unit, or
+`--security-opt label=disable` with
+`--security-opt label=type:ps_printer_app_t` in the `podman run` or
+`docker run` command. Check the label with
+`podman inspect -f '{{.ProcessLabel}}' ps-printer-app`.
+
+To remove the module, first stop the container and switch the unit or
+command back to disabled labelling, then run
+`sudo semodule -r ps_printer_app`. A container that asks for the type
+without the module installed fails to start.
+
 ### Optional devices and PPDs
 
 The Quadlet skips the USB device mapping if `/dev/bus/usb` is absent.
@@ -482,8 +508,10 @@ If discovery fails, check host Avahi, multicast DNS on the LAN and the
 service journal or `podman logs ps-printer-app` / `docker logs ps-printer-app`.
 `Unable to initialize DNS-SD: Access denied` means a security policy
 blocked the system bus. Check the host logs for SELinux
-(`ausearch -m avc -ts recent`) or AppArmor (`journalctl -k | grep DENIED`)
-denials and compare the security options with the examples above.
+(`sudo ausearch -m avc -ts recent`) or AppArmor
+(`sudo journalctl -k | grep DENIED`, or `/var/log/audit/audit.log`
+when auditd runs) denials and compare the security options with the
+examples above.
 
 If jobs fail or queues disappear, check write access to the runtime
 directory (`/var/run/ps-printer-app`), saved state file, data, `ppd`
@@ -499,7 +527,8 @@ The app also supports CUPS 2. The OCI smoke test checks for HTTP 200
 on two separate connections. Testing queue advertisement requires a
 host running Avahi and a second client on the LAN. When changing
 users, groups, mounts or security options, keep the Quadlet, both run
-examples and `packaging/apparmor/docker-ps-printer-app` in sync.
+examples, `packaging/apparmor/docker-ps-printer-app` and
+`packaging/selinux/ps_printer_app.cil` in sync.
 Repeat the print and restart checks with a UID other than 1001, on an
 SELinux host and on Ubuntu with Docker.
 

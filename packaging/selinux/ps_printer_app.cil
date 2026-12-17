@@ -1,0 +1,50 @@
+; ps_printer_app.cil - optional SELinux type for the ps-printer-app OCI container.
+;
+; Defines ps_printer_app_t, a container domain built from the same attributes
+; container-selinux gives container_t, plus the D-Bus access the app needs to
+; publish its queue through the host's avahi-daemon. container_t itself is not
+; changed, so no other container gains host D-Bus access.
+;
+; Needs only container-selinux (it provides container_domain, container_file_t,
+; container_runtime_t). No udica, no selinux-policy-devel; semodule compiles CIL.
+;
+; Install:   sudo semodule -i ps_printer_app.cil
+; Use:       Quadlet  SecurityLabelType=ps_printer_app_t   (instead of SecurityLabelDisable=true)
+;            podman   --security-opt label=type:ps_printer_app_t
+;            docker   --security-opt label=type:ps_printer_app_t
+; Uninstall: stop the container first, then  sudo semodule -r ps_printer_app
+
+(type ps_printer_app_t)
+(roletype system_r ps_printer_app_t)
+
+; Same base as udica's "container" template (shipped by container-selinux in
+; /usr/share/udica/templates/base_container.cil): container domain, MCS
+; separated, the runtime may start it.
+(typeattributeset domain (ps_printer_app_t))
+(typeattributeset container_domain (ps_printer_app_t))
+(typeattributeset svirt_sandbox_domain (ps_printer_app_t))
+(typeattributeset mcs_constrained_type (ps_printer_app_t))
+(allow ps_printer_app_t proc_type (file (getattr open read)))
+(allow ps_printer_app_t cpu_online_t (file (getattr open read)))
+(allow container_runtime_t ps_printer_app_t (key (create link read search setattr view write)))
+
+; Network=host: same network access as container_t (udica net_container).
+(typeattributeset sandbox_net_domain (ps_printer_app_t))
+
+; Image files, named volumes and the tmpfs (all container_file_t).
+(allow ps_printer_app_t container_file_t (dir (add_name create getattr ioctl lock open read remove_name rmdir search setattr write)))
+(allow ps_printer_app_t container_file_t (file (append create getattr ioctl lock map open read rename setattr unlink write execute execute_no_trans)))
+(allow ps_printer_app_t container_file_t (lnk_file (read getattr)))
+(allow ps_printer_app_t container_file_t (fifo_file (getattr read write append ioctl lock open)))
+(allow ps_printer_app_t container_file_t (sock_file (append create getattr open read setattr unlink write)))
+
+; The one thing container_t lacks: talk to avahi-daemon over the host system
+; bus (/run/dbus/system_bus_socket bind-mounted read-only).
+(allow ps_printer_app_t system_dbusd_var_run_t (sock_file (getattr open read write)))
+(allow ps_printer_app_t system_dbusd_t (unix_stream_socket (connectto)))
+(allow ps_printer_app_t system_dbusd_t (dbus (send_msg)))
+(allow system_dbusd_t ps_printer_app_t (dbus (send_msg)))
+(optional ps_printer_app_avahi
+    (allow ps_printer_app_t avahi_t (dbus (send_msg)))
+    (allow avahi_t ps_printer_app_t (dbus (send_msg)))
+)
