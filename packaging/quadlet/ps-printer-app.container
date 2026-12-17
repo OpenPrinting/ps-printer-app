@@ -14,7 +14,7 @@ User=%U
 Group=%G
 # Quadlet 4.9 lacks GroupAdd=.
 PodmanArgs=--group-add=lp
-Tmpfs=/var/run/ps-printer-app
+Tmpfs=/var/run/ps-printer-app:rw,U,mode=0700
 AddDevice=-/dev/bus/usb:/dev/bus/usb:rwm
 Volume=/run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro
 Volume=ps-printer-app-data:/var/lib/ps-printer-app
