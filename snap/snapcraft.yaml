@@ -652,6 +652,33 @@ parts:
       - usr/lib/ps-printer-app
     after: [cups, pyppd]
 
+  python3:
+    # The built-in PPD collections (usr/share/ppd/foomatic-ps-ppds and
+    # usr/share/ppd/hplip-ps-ppds) are pyppd archives, Python scripts
+    # starting with "#!/usr/bin/env python3" which libppd runs to list
+    # and extract the PPDs. The core22 base contained Python, core26
+    # does not, so we ship a minimal Python runtime. The shared libraries
+    # it needs (libexpat, liblzma, libz, ...) are in core26.
+    plugin: nil
+    stage-packages:
+      - python3-minimal
+      - libpython3-stdlib
+    stage:
+      - usr/bin/python3*
+      - usr/lib/python3*
+    prime:
+      - usr/bin/python3*
+      - usr/lib/python3*
+      - -usr/lib/python3*/ensurepip
+      - -usr/lib/python3*/idlelib
+      - -usr/lib/python3*/lib2to3
+      - -usr/lib/python3*/pydoc_data
+      - -usr/lib/python3*/tkinter
+      - -usr/lib/python3*/turtledemo
+      - -usr/lib/python3*/unittest
+      - -usr/lib/python3*/venv
+      - -usr/lib/python3*/config-*
+
   ps-printer-app:
     plugin: make
     source: .
