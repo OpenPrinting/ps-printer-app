@@ -293,6 +293,558 @@ new rules).
 You can edit the `/var/snap/ps-printer-app/common/cups/snmp.conf` file
 for configuring SNMP network printer discovery.
 
+## CLOUD-NATIVE OCI CONTAINER & SYSTEMD QUADLET
+
+Build from the root of this checkout on Linux. Choose **one** of the
+three methods below. They use the host network and TCP port 8000.
+Run the commands as a regular user on a trusted network.
+
+All three examples mount the host's system bus socket. Check that
+`test -S /run/dbus/system_bus_socket` succeeds before starting.
+For network discovery, the host also needs a running Avahi daemon
+and multicast DNS on the LAN. The application runs with your UID
+and GID and uses the image's `lp` group for access to printer files
+and backends.
+
+If the host runs a firewall, allow incoming multicast DNS (UDP 5353)
+and TCP port 8000. With firewalld (Fedora, RHEL, CentOS Stream,
+Rocky Linux, AlmaLinux, openSUSE):
+
+```sh
+sudo firewall-cmd --permanent --add-service=mdns &&
+sudo firewall-cmd --permanent --add-port=8000/tcp &&
+sudo firewall-cmd --reload
+```
+
+If your interface is not in the default zone, add `--zone=<zone>` to
+the first two commands. Without these rules the web interface works on
+the host itself, but other machines cannot print to the queue and stop
+finding it after a few minutes. On RHEL-compatible hosts, install Avahi with
+`sudo dnf install avahi` and start it with
+`sudo systemctl enable --now avahi-daemon`.
+
+**Host security policy.** The application registers its queues with
+the host's Avahi daemon over the system bus. Host policy can block
+discovery even when the web interface and direct IPP printing work.
+
+- **SELinux:** The default container type can be denied write access
+  to the system bus socket. For discovery on an enforcing host, use
+  the [app-specific SELinux policy](#selinux-discovery) before starting.
+- **AppArmor with D-Bus mediation:** Docker's default profile can deny
+  the bus call that starts DNS-SD. On Ubuntu and Linux Mint this was
+  reproduced with Docker. See the [Docker deployment instructions](#rootful-docker-on-linux)
+  for the app-specific profile.
+
+### SELinux discovery
+
+The examples keep the container runtime's default SELinux confinement.
+On an enforcing host, install the app policy before enabling the
+`ps_printer_app_t` type for DNS-SD. Direct IPP can work with the default
+type even when it cannot advertise the queue.
+
+With `container-selinux` installed on the host, load the policy from
+this checkout:
+
+```sh
+sudo semodule -i packaging/selinux/ps_printer_app.cil
+```
+
+The module uses a dedicated container type and adds the system D-Bus
+and Avahi permissions it needs. It also includes permissions for
+mapped USB printer devices. The default `container_t` rules are unchanged.
+
+- **Quadlet:** In the installed or trial copy, uncomment
+  `SecurityLabelType=ps_printer_app_t` before reloading and starting the
+  unit. If an older unit has `SecurityLabelDisable=true`, remove that
+  setting when switching it to the dedicated type.
+- **Direct Podman:** Add `--security-opt label=type:ps_printer_app_t`
+  to the launch example before the image name.
+- **Docker Engine on Linux:** The daemon must have
+  [SELinux support enabled](https://docs.docker.com/reference/cli/dockerd/).
+  Check `docker info --format '{{json .SecurityOptions}}'` for
+  `name=selinux` before using the same label option. Verify the running
+  container's label with `docker inspect -f '{{.ProcessLabel}}' ps-printer-app`.
+
+After starting with Podman or Quadlet, check the running container's
+type and host enforcement:
+
+```sh
+getenforce
+podman container inspect -f '{{.ProcessLabel}}' ps-printer-app
+```
+
+Expect `Enforcing` and a process label with type `ps_printer_app_t`. Use
+the trial container name when checking an upgrade. The dedicated type
+was verified with rootless Quadlet on Fedora Cloud 45, including
+discovery and printing after restart. Other SELinux distributions,
+Docker and USB need separate verification.
+
+To remove the module, stop all containers using the type. Comment out
+the type in each Quadlet and remove the label option from direct-run
+commands. For Quadlet, run `systemctl --user daemon-reload`. Then remove
+the module:
+
+```sh
+sudo semodule -r ps_printer_app
+```
+
+Start the Quadlet again, or recreate the direct-run container with its
+existing app volumes and the updated command. The container will use
+the runtime's default label. Queue discovery may be unavailable until
+the app policy is restored.
+
+**First installation only.** The standard launch examples below use the
+default container and volume names. For an existing installation, use
+the upgrade procedure with distinct names to preserve a rollback path.
+
+### Copy-first upgrades with rootless Podman
+
+Run these commands on the Linux Podman host, as the user who owns the
+existing deployment. They assume two dedicated local named volumes
+and GNU tar. Use the same user and UID/GID mappings when restoring.
+If you use bind mounts, a volume driver, or shared data, use your
+storage system's snapshot and recovery procedure instead.
+
+Build or load the new image under a separate local tag before stopping
+the old service. Record the existing queue names, UUIDs and settings.
+Drain print jobs and pause new submissions during the trial. Keep the
+previous image, launch configuration and both original volumes until
+you've accepted the upgrade. If the old deployment uses Quadlet, note
+the old service name and save a copy of its source unit and any
+drop-ins.
+
+#### Create the backup and trial volumes
+
+In a fresh POSIX shell, set the old container name, old systemd service
+name if applicable, and new local image tag. The commands inspect the
+running deployment to find the actual volume names before stopping it.
+The data volume contains settings and uploaded PPDs. The spool volume
+holds submitted jobs.
+
+```sh
+set -eu
+old_container=ps-printer-app
+old_service=                      # Example: ps-printer-app.service
+new_image=localhost/ps-printer-app:local
+
+data_path=/var/lib/ps-printer-app
+spool_path=/var/spool/ps-printer-app
+old_image=$(podman container inspect --format '{{.Image}}' "$old_container")
+new_id=$(podman image inspect --format '{{.Id}}' "$new_image")
+mounted_volume() {
+    mounts=$(podman container inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Destination .Name}}{{end}}{{end}}' "$old_container") || return 1
+    printf '%s\n' "$mounts" | awk -v path="$1" '$1 == path { print $2 }'
+}
+old_data=$(mounted_volume "$data_path")
+old_spool=$(mounted_volume "$spool_path")
+if [ -z "$old_data" ] || [ -z "$old_spool" ] || [ "$old_data" = "$old_spool" ]; then
+    printf 'Expected separate named data and spool volumes.\n' >&2
+    exit 1
+fi
+for volume in "$old_data" "$old_spool"; do
+    config=$(podman volume inspect --format '{{.Driver}} {{len .Options}}' "$volume")
+    if [ "$config" != 'local 0' ]; then
+        printf 'Expected a plain local volume: %s\n' "$volume" >&2
+        exit 1
+    fi
+done
+
+if [ -n "$old_service" ]; then
+    systemctl --user stop "$old_service"
+else
+    podman stop "$old_container"
+fi
+
+backup_dir=$(mktemp -d "$HOME/ps-printer-app-upgrade.XXXXXXXX")
+trial_name="ps-printer-app-trial-${backup_dir##*.}"
+trial_data="$trial_name-data"
+trial_spool="$trial_name-spool"
+printf '%s\n' "Old container: $old_container" "Old service: $old_service" \
+    "Old image: $old_image" "Old data volume: $old_data" \
+    "Old spool volume: $old_spool" "Trial: $trial_name" > "$backup_dir/deployment.txt"
+printf 'Backup: %s\n' "$backup_dir"
+cat "$backup_dir/deployment.txt"
+```
+
+Confirm no other container or host process writes to either volume.
+Keep the old service stopped throughout the trial. The backup directory records the original image and mounts alongside
+both archives. Keep it private because it may contain print data.
+
+```sh
+snapshot_volume() (
+    writers=$(podman ps -q --filter "volume=$1")
+    if [ -n "$writers" ]; then
+        printf 'Volume still in use: %s\n' "$1" >&2
+        exit 1
+    fi
+    source=$(podman volume inspect --format '{{.Mountpoint}}' "$1")
+    podman unshare tar --acls --xattrs --numeric-owner --one-file-system \
+        -cf - -C "$source" . > "$2"
+)
+restore_volume() (
+    if podman volume exists "$1"; then
+        printf 'Volume already exists: %s\n' "$1" >&2
+        exit 1
+    else
+        test "$?" -eq 1 || exit 1
+    fi
+    podman volume create "$1"
+    # Consume Podman's first-mount initialization at an unused image path.
+    podman run --rm --pull=never --network=none --cap-drop=ALL \
+        -v "$1:/ps-printer-app-restore-$1" --entrypoint /bin/true "$old_image"
+    destination=$(podman volume inspect --format '{{.Mountpoint}}' "$1")
+    contents=$(podman unshare find "$destination" -mindepth 1 -maxdepth 1 -print -quit)
+    if [ -n "$contents" ]; then
+        printf 'Expected an empty restore volume: %s\n' "$1" >&2
+        exit 1
+    fi
+    podman unshare tar --acls --xattrs --numeric-owner --same-owner \
+        -xpf - -C "$destination" < "$2"
+)
+
+snapshot_volume "$old_data" "$backup_dir/data.tar"
+snapshot_volume "$old_spool" "$backup_dir/spool.tar"
+restore_volume "$trial_data" "$backup_dir/data.tar"
+restore_volume "$trial_spool" "$backup_dir/spool.tar"
+```
+
+#### Start and verify the trial
+
+For Quadlet, run this from the source directory for the new image. The
+trial uses its own unit and container names and stays out of login
+auto-start. Check that port 8000 is free before starting. The `:U`
+options in the new unit adjust ownership on the two trial volumes.
+Use the host policy configuration you selected for this deployment.
+
+```sh
+quadlet_dir="${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd"
+trial_unit="$quadlet_dir/$trial_name.container"
+mkdir -p "$quadlet_dir"
+if podman container exists "$trial_name"; then
+    printf 'Container already exists: %s\n' "$trial_name" >&2
+    exit 1
+else
+    test "$?" -eq 1 || exit 1
+fi
+(
+    set -C
+    sed -e "s|^Image=.*|Image=$new_id|" \
+        -e 's/^Network=host$/Pull=never\n&/' \
+        -e "s|^ContainerName=.*|ContainerName=$trial_name|" \
+        -e "s|^Volume=ps-printer-app-data:|Volume=$trial_data:|" \
+        -e "s|^Volume=ps-printer-app-spool:|Volume=$trial_spool:|" \
+        -e '/^\[Install\]/,$d' \
+        packaging/quadlet/ps-printer-app.container > "$trial_unit"
+)
+```
+
+On enforcing SELinux hosts, apply the [app-specific policy](#selinux-discovery)
+to `$trial_unit` before starting it.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user start "$trial_name.service"
+```
+
+For direct Podman, use the [deployment command below](#rootless-podman-without-quadlet)
+with `$trial_name` after `--name`, `$trial_data` and `$trial_spool` as
+the two volume sources, and the pinned `$new_id` as the image. Keep
+`:U` on the two trial volumes and use `--pull=never`.
+
+```sh
+podman container inspect --format '{{.Image}} {{range .Mounts}}{{if eq .Type "volume"}}{{println .Destination .Name}}{{end}}{{end}}' "$trial_name"
+```
+
+Confirm the image ID and both volume names match the trial. Check the
+old queues and custom PPDs, save a queue change, and print a test
+page. Restart with `systemctl --user restart "$trial_name.service"`
+or `podman restart "$trial_name"`. Verify the same queue UUIDs, the
+saved change, and a second test print. Keep the old deployment stopped
+if you make the trial permanent.
+
+#### Roll back an upgrade
+
+Drain the trial and stop its unit or container. Use the **trial**
+name with `systemctl --user stop` or `podman stop`, respectively.
+Keep its volumes if you need to recover settings or PPDs added since
+the backup.
+
+If the original pair is intact, start the original service with
+`systemctl --user start "$old_service"`, or start the original direct
+container with `podman start "$old_container"`. Switching images on
+the migrated volumes can leave the old UID unable to write.
+
+If the original volumes were changed or lost, restore **both** archives
+into fresh named volumes in the same rootless namespace. For example,
+while the shell variables and `restore_volume` function above are
+still set:
+
+```sh
+recovery_data="$trial_name-recovery-data"
+recovery_spool="$trial_name-recovery-spool"
+restore_volume "$recovery_data" "$backup_dir/data.tar"
+restore_volume "$recovery_spool" "$backup_dir/spool.tar"
+```
+
+Recreate the old deployment from its saved launch configuration and
+`$old_image`, with a free container name and the two restored mounts.
+Use the old mount options. Leave `:U` off the restored volumes so the
+old numeric ownership remains intact. A restored snapshot contains
+the queues, settings and jobs present at backup time. Verify that the
+old version can save a new setting and print, then restart and verify
+both again.
+
+### Rootless Podman with systemd Quadlet
+
+Use a user session with Quadlet and cgroups v2. Build the image locally
+and set `Image=` in the installed copy to match. The registry's
+`latest` tag may refer to a different build.
+
+```sh
+quadlet_dir="${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd"
+podman build -f Containerfile -t localhost/ps-printer-app:local . &&
+mkdir -p "$quadlet_dir" &&
+(
+    set -C
+    sed -e 's|^Image=.*|Image=localhost/ps-printer-app:local|' \
+        -e 's/^Network=host$/Pull=never\n&/' \
+        packaging/quadlet/ps-printer-app.container \
+        > "$quadlet_dir/ps-printer-app.container"
+)
+```
+
+On enforcing SELinux hosts, apply the [app-specific policy](#selinux-discovery)
+to the installed unit before starting it.
+
+```sh
+systemctl --user daemon-reload &&
+systemctl --user start ps-printer-app.service &&
+systemctl --user status ps-printer-app.service
+```
+
+Install this unit only in the **user** manager. It supplies your UID
+and GID through `%U` and `%G`. Quadlet processes `WantedBy=default.target`
+during reload. Without lingering, the service starts when you log in
+and stops when your last session ends. To keep it running from boot
+without a login, enable lingering once:
+
+```sh
+sudo loginctl enable-linger "$USER"
+loginctl show-user "$USER" -p Linger
+```
+
+The first start can take several minutes while Podman prepares the
+image for your user namespace. With Podman 4 on slow disks it can take
+much longer, once per user. The unit has no startup deadline.
+The unit can become active before the web interface responds.
+Check progress from another terminal with
+`journalctl --user -fu ps-printer-app.service`. To verify which image
+is running, compare the two IDs.
+
+```sh
+podman image inspect --format '{{.Id}}' localhost/ps-printer-app:local
+podman container inspect --format '{{.Image}}' ps-printer-app
+```
+
+### Rootless Podman without Quadlet
+
+To run without systemd, use the same identity, mounts and security
+options as the Quadlet. The `U` option gives your user ownership of
+the runtime directory and of the two named volumes, which only this
+application uses. Don't add `U` to bind mounts of host directories
+that other programs use, such as a shared PPD collection. As with the
+Quadlet, the first start can take several minutes. On enforcing
+SELinux hosts, apply the [app-specific policy](#selinux-discovery)
+before running the container.
+
+```sh
+podman build -f Containerfile -t localhost/ps-printer-app:local . &&
+podman run -d --pull=never --name ps-printer-app --network host --cap-drop=ALL \
+    --userns=keep-id --user "$(id -u):$(id -g)" --group-add lp \
+    --tmpfs /run/ps-printer-app:rw,U,mode=0700 \
+    -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro \
+    -v ps-printer-app-data:/var/lib/ps-printer-app:U \
+    -v ps-printer-app-spool:/var/spool/ps-printer-app:U \
+    localhost/ps-printer-app:local
+```
+
+### Rootful Docker on Linux
+
+Use a regular account with access to the Docker daemon. Running the
+whole command as root would select UID 0 for the application.
+The temporary mount hides the image's working directory. Give it the
+same UID and GID as the application so it can write there.
+
+On hosts whose system bus enforces AppArmor rules, load the app-specific
+profile for discovery. Check for the mediation message with
+`sudo journalctl -b -u dbus.service -g 'AppArmor D-Bus mediation is enabled'`.
+If the message is absent, check actual queue discovery and the audit log.
+A denied system-bus `Hello` call under `docker-default` indicates this
+failure. The comparison verified the profile on Ubuntu 24.04 and 26.04
+and on Mint 22.3 with the released Rockcraft image. The profile allows
+system-bus traffic needed by Avahi and allows the runtime to stop the
+container cleanly.
+
+```sh
+sudo install -m 0644 packaging/apparmor/docker-ps-printer-app /etc/apparmor.d/ &&
+sudo apparmor_parser -r -W /etc/apparmor.d/docker-ps-printer-app
+```
+
+Add `--security-opt apparmor=docker-ps-printer-app` to the launch command
+before the image name. After startup, check the active profile with
+`docker inspect --format '{{.AppArmorProfile}}' ps-printer-app`.
+
+For an existing Docker deployment, build the new image under a separate
+tag before stopping the old service. Back up both
+actual mounts with their numeric owners and modes, and restore the
+pair under two new Docker volume names. Keep the old container, image
+and original pair for rollback. For a UID change, set the owner of
+the two copies to the UID and GID supplied to Docker with `--user`.
+Adapt only the launch command below with a distinct container name,
+the copied volumes and the new image ID. The Podman backup commands
+above use Podman's rootless UID/GID mappings.
+
+On enforcing SELinux hosts, follow the
+[Docker SELinux prerequisites](#selinux-discovery) before starting.
+
+```sh
+docker build -f Containerfile -t ps-printer-app:local . &&
+docker run -d --pull=never --name ps-printer-app --network host --cap-drop=ALL \
+    --user "$(id -u):$(id -g)" --group-add lp \
+    --tmpfs "/var/run/ps-printer-app:rw,uid=$(id -u),gid=$(id -g),mode=0700" \
+    -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro \
+    -v ps-printer-app-data:/var/lib/ps-printer-app \
+    -v ps-printer-app-spool:/var/spool/ps-printer-app \
+    ps-printer-app:local
+```
+
+### Optional devices and PPDs
+
+The Quadlet maps `/dev/bus/usb` if it exists when the user manager
+loads the unit and skips it otherwise. For `podman run`, add
+`--device /dev/bus/usb:/dev/bus/usb:rwm` before the image name.
+
+**USB printers with Podman.** The application opens the printer as
+your user. Distributions create USB printer device nodes as `root:lp`
+with mode 0664, and the container's `lp` group is not the host's, so
+the printer is not listed and jobs never start. Give your user the
+printer nodes with a udev rule:
+
+```sh
+echo 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:0701??:*", OWNER="'"$USER"'"' |
+    sudo tee /etc/udev/rules.d/70-ps-printer-app-usb.rules &&
+sudo udevadm control --reload &&
+sudo udevadm trigger --subsystem-match=usb --action=change
+```
+
+If a USB printer is missing after reconnecting it, restart the Quadlet
+with `systemctl --user restart ps-printer-app.service` to rebuild the
+device mapping. With direct Podman, stop and recreate the container
+using the same data and spool volumes if the old device mapping is stale.
+
+**USB printers with Docker.** If the host gives printer nodes to
+`lp` and that group has the same numeric GID as the image's group,
+`--group-add lp` can grant access to the device. To allow newly
+connected USB printer nodes, add these options before the image name
+in place of `--device`:
+
+```sh
+    -v /dev/bus/usb:/dev/bus/usb -v /run/udev:/run/udev:ro \
+    --device-cgroup-rule='c 189:* rmw' \
+```
+
+If a job was sent while the printer was off and the application
+restarted before the printer came back, the queue stays paused. Resume
+it with `podman exec ps-printer-app ps-printer-app resume -d QUEUE`
+(or `docker exec ...`). The job that was printing at that time stays
+in the processing state; send it again.
+
+To supply an existing PPD collection, add
+`-v /path/to/my/ppds:/usr/share/ppd/custom:ro` before the image name.
+
+### Check printing, discovery and persistence
+
+1. Open <http://localhost:8000/> and choose **Add Printer**. The
+   administration pages only accept connections from the application
+   host itself. On a headless host, forward the port first, for example
+   `ssh -L 8000:localhost:8000 user@host`, and open the same address.
+   Give the queue a unique name. If your raw TCP PostScript printer
+   isn't listed, choose **Network Printer** under **Device**. In
+   **Hostname/IP Address**, enter the printer's hostname or IP address
+   without the `socket://` prefix. For example, use `192.0.2.10` for
+   the default port (9100) or `192.0.2.10:9101` if the printer uses
+   port 9101. Under **Driver Name**, select the matching driver, for
+   example **Generic PostScript Printer (en)**. For a custom driver,
+   upload its PPD with **Add PPD Files** on the home page (button
+   **Add PPDs**) before creating the queue. It then appears in the
+   driver list with the suffix `- USER-ADDED`. **Print Test Page** on
+   the printer's page sends a quick test job.
+2. From a second machine on the same network, run
+   `avahi-browse -rt _ipp._tcp` with Avahi installed. Look for the
+   queue on the application host, port 8000. Check the resource path
+   (`rp`) and note the queue UUID so you can identify it after restart.
+   The physical printer may also advertise its own service.
+   Print a test page from the second machine through the application's
+   queue. Check that the web interface shows a completed job and
+   that the page reached the printer.
+3. Restart with `systemctl --user restart ps-printer-app.service`,
+   `podman restart ps-printer-app` or `docker restart ps-printer-app`,
+   depending on your installation. Check that the queue and any uploaded
+   PPD are still available. Find the same queue UUID and print from
+   the second machine again without re-adding the printer.
+
+If discovery fails, check host Avahi, the host firewall (UDP 5353 and
+TCP 8000), multicast DNS on the LAN and the
+service journal or `podman logs ps-printer-app` / `docker logs ps-printer-app`.
+For `Unable to initialize DNS-SD: Access denied`, check the running
+process label and [SELinux configuration](#selinux-discovery) on an
+enforcing host. Check the host logs for SELinux
+(`sudo ausearch -m avc,user_avc -ts recent`) or AppArmor denials.
+On AppArmor hosts with auditd, check for `USER_AVC` records in
+`/var/log/audit/audit.log` as well as kernel messages. Compare the
+active profile or label with the examples above.
+
+If jobs fail or queues disappear, check write access as the running
+container's user. For Podman and Quadlet, for example:
+
+```sh
+podman exec ps-printer-app sh -ec '
+    for dir in /run/ps-printer-app /var/lib/ps-printer-app \
+               /var/lib/ps-printer-app/ppd /var/spool/ps-printer-app; do
+        test -d "$dir" && test -w "$dir" || { printf "Cannot write %s\n" "$dir" >&2; exit 1; }
+    done
+'
+podman exec ps-printer-app cat /proc/self/mountinfo | grep ' /run/ps-printer-app .* - tmpfs '
+```
+
+Use the trial name during an upgrade, or `docker exec` for Docker.
+With an older Podman launch command using `/var/run/ps-printer-app`,
+`podman inspect` can warn about the destination even when Linux has
+mounted the tmpfs at `/run/ps-printer-app`. The checks above show the
+effective mount and whether the process can write to the directories.
+
+To recover a Podman upgrade, use the
+[rollback procedure](#roll-back-an-upgrade). With Docker, stop the
+trial and restart the old deployment with the original pair, or
+restore both backups into fresh volumes and recreate the old
+container with its saved configuration. Verify a saved change and
+print delivery after restarting.
+
+### Notes for maintainers
+
+The Containerfile builds against libcups 3 and pins PAPPL to
+[`48463f7`](https://github.com/michaelrsweet/pappl/commit/48463f7b8c2d78cf812a8ae27c34e76d3c4a6753).
+The app also supports CUPS 2. The OCI smoke test checks for HTTP 200
+on two separate connections. Testing queue advertisement requires a
+host running Avahi and a second client on the LAN. When changing
+users, groups, mounts or security options, keep the Quadlet, both run
+examples, `packaging/apparmor/docker-ps-printer-app` and
+`packaging/selinux/ps_printer_app.cil` in sync.
+Repeat the print and restart checks with a UID other than 1001, on an
+SELinux host and on Ubuntu with Docker.
+
+---
+
 ## THE ROCK (OCI CONTAINER IMAGE)
 
 ### Install from DockerHub
