@@ -151,6 +151,9 @@ COPY --from=builder /usr/lib64/libcupsfilters* /usr/lib64/
 COPY --from=builder /usr/lib64/libppd* /usr/lib64/
 COPY --from=builder /usr/lib64/libpappl-retrofit* /usr/lib64/
 COPY --from=builder /build/rootfs/ /
+# The app's web "Print Test Page" button sends testpage.pdf. The snap and
+# rock map pappl-retrofit's copy to this path; do the same here.
+COPY --from=builder /usr/share/legacy-printer-app/testpage.pdf /usr/share/ps-printer-app/testpage.pdf
 
 RUN ldconfig
 
