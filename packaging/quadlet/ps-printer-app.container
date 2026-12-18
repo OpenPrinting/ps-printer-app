@@ -16,7 +16,7 @@ User=%U
 Group=%G
 # Quadlet 4.9 lacks GroupAdd=.
 PodmanArgs=--group-add=lp
-Tmpfs=/var/run/ps-printer-app:rw,U,mode=0700
+Tmpfs=/run/ps-printer-app:rw,U,mode=0700
 AddDevice=-/dev/bus/usb:/dev/bus/usb:rwm
 Volume=/run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro
 # U gives the login user ownership of the two private volumes, including

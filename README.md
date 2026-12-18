@@ -330,10 +330,10 @@ discovery even when the web interface and direct IPP printing work.
 - **SELinux:** The default container type can be denied write access
   to the system bus socket. For discovery on an enforcing host, use
   the [app-specific SELinux policy](#selinux-discovery) before starting.
-- **AppArmor with D-Bus mediation** (Ubuntu, Linux Mint and other
-  Ubuntu-based systems): Docker's default profile denies the bus call
-  that starts DNS-SD. Load the narrow profile shipped in
-  `packaging/apparmor/` as described under Docker below. Rootless Podman is not affected.
+- **AppArmor with D-Bus mediation:** Docker's default profile can deny
+  the bus call that starts DNS-SD. On Ubuntu and Linux Mint this was
+  reproduced with Docker. See the [Docker deployment instructions](#rootful-docker-on-linux)
+  for the app-specific profile.
 
 ### SELinux discovery
 
@@ -432,8 +432,8 @@ spool_path=/var/spool/ps-printer-app
 old_image=$(podman container inspect --format '{{.Image}}' "$old_container")
 new_id=$(podman image inspect --format '{{.Id}}' "$new_image")
 mounted_volume() {
-    podman container inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Destination .Name}}{{end}}{{end}}' "$old_container" |
-        awk -v path="$1" '$1 == path { print $2 }'
+    mounts=$(podman container inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Destination .Name}}{{end}}{{end}}' "$old_container") || return 1
+    printf '%s\n' "$mounts" | awk -v path="$1" '$1 == path { print $2 }'
 }
 old_data=$(mounted_volume "$data_path")
 old_spool=$(mounted_volume "$spool_path")
@@ -489,17 +489,23 @@ restore_volume() (
         test "$?" -eq 1 || exit 1
     fi
     podman volume create "$1"
+    # Consume Podman's first-mount initialization at an unused image path.
     podman run --rm --pull=never --network=none --cap-drop=ALL \
-        -v "$1:$3:nocopy" --entrypoint /bin/true "$old_image"
+        -v "$1:/ps-printer-app-restore-$1" --entrypoint /bin/true "$old_image"
     destination=$(podman volume inspect --format '{{.Mountpoint}}' "$1")
+    contents=$(podman unshare find "$destination" -mindepth 1 -maxdepth 1 -print -quit)
+    if [ -n "$contents" ]; then
+        printf 'Expected an empty restore volume: %s\n' "$1" >&2
+        exit 1
+    fi
     podman unshare tar --acls --xattrs --numeric-owner --same-owner \
         -xpf - -C "$destination" < "$2"
 )
 
 snapshot_volume "$old_data" "$backup_dir/data.tar"
 snapshot_volume "$old_spool" "$backup_dir/spool.tar"
-restore_volume "$trial_data" "$backup_dir/data.tar" "$data_path"
-restore_volume "$trial_spool" "$backup_dir/spool.tar" "$spool_path"
+restore_volume "$trial_data" "$backup_dir/data.tar"
+restore_volume "$trial_spool" "$backup_dir/spool.tar"
 ```
 
 #### Start and verify the trial
@@ -576,8 +582,8 @@ still set:
 ```sh
 recovery_data="$trial_name-recovery-data"
 recovery_spool="$trial_name-recovery-spool"
-restore_volume "$recovery_data" "$backup_dir/data.tar" "$data_path"
-restore_volume "$recovery_spool" "$backup_dir/spool.tar" "$spool_path"
+restore_volume "$recovery_data" "$backup_dir/data.tar"
+restore_volume "$recovery_spool" "$backup_dir/spool.tar"
 ```
 
 Recreate the old deployment from its saved launch configuration and
@@ -595,11 +601,16 @@ and set `Image=` in the installed copy to match. The registry's
 `latest` tag may refer to a different build.
 
 ```sh
+quadlet_dir="${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd"
 podman build -f Containerfile -t localhost/ps-printer-app:local . &&
-mkdir -p "$HOME/.config/containers/systemd" &&
-sed 's|^Image=.*|Image=localhost/ps-printer-app:local|' \
-    packaging/quadlet/ps-printer-app.container \
-    > "$HOME/.config/containers/systemd/ps-printer-app.container"
+mkdir -p "$quadlet_dir" &&
+(
+    set -C
+    sed -e 's|^Image=.*|Image=localhost/ps-printer-app:local|' \
+        -e 's/^Network=host$/Pull=never\n&/' \
+        packaging/quadlet/ps-printer-app.container \
+        > "$quadlet_dir/ps-printer-app.container"
+)
 ```
 
 On enforcing SELinux hosts, apply the [app-specific policy](#selinux-discovery)
@@ -648,9 +659,9 @@ before running the container.
 
 ```sh
 podman build -f Containerfile -t localhost/ps-printer-app:local . &&
-podman run -d --name ps-printer-app --network host --cap-drop=ALL \
+podman run -d --pull=never --name ps-printer-app --network host --cap-drop=ALL \
     --userns=keep-id --user "$(id -u):$(id -g)" --group-add lp \
-    --tmpfs /var/run/ps-printer-app:rw,U,mode=0700 \
+    --tmpfs /run/ps-printer-app:rw,U,mode=0700 \
     -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro \
     -v ps-printer-app-data:/var/lib/ps-printer-app:U \
     -v ps-printer-app-spool:/var/spool/ps-printer-app:U \
@@ -664,43 +675,41 @@ whole command as root would select UID 0 for the application.
 The temporary mount hides the image's working directory. Give it the
 same UID and GID as the application so it can write there.
 
-On hosts whose system bus enforces AppArmor rules (Ubuntu, Linux Mint
-and other Ubuntu-based systems), install the AppArmor profile first.
-To check, run
+On hosts whose system bus enforces AppArmor rules, load the app-specific
+profile for discovery. Check for the mediation message with
 `sudo journalctl -b -u dbus.service -g 'AppArmor D-Bus mediation is enabled'`.
-If it prints a line, you need the profile. If it prints nothing
-(for example on Debian, openSUSE or Arch), Docker's default profile
-works and you can skip this step. The profile is Docker's default
-profile plus messages to and from the bus daemon and Avahi only.
-AppArmor loads it again at boot.
+If the message is absent, check actual queue discovery and the audit log.
+A denied system-bus `Hello` call under `docker-default` indicates this
+failure. The comparison verified the profile on Ubuntu 24.04 and 26.04
+and on Mint 22.3 with the released Rockcraft image. The profile allows
+system-bus traffic needed by Avahi and allows the runtime to stop the
+container cleanly.
 
 ```sh
 sudo install -m 0644 packaging/apparmor/docker-ps-printer-app /etc/apparmor.d/ &&
 sudo apparmor_parser -r -W /etc/apparmor.d/docker-ps-printer-app
 ```
 
-On those hosts, add `--security-opt apparmor=docker-ps-printer-app`
-to the `docker run` command below, before the image name.
+Add `--security-opt apparmor=docker-ps-printer-app` to the launch command
+before the image name. After startup, check the active profile with
+`docker inspect --format '{{.AppArmorProfile}}' ps-printer-app`.
 
-Build the image:
-
-```sh
-docker build -f Containerfile -t ps-printer-app:local .
-```
-
-For an existing Docker deployment, stop the old service, back up both
+For an existing Docker deployment, build the new image under a separate
+tag before stopping the old service. Back up both
 actual mounts with their numeric owners and modes, and restore the
 pair under two new Docker volume names. Keep the old container, image
 and original pair for rollback. For a UID change, set the owner of
-the two copies to the UID and GID supplied to Docker with `--user`. Use a distinct container name and the copied
-volumes in the launch command below. The Podman commands above use
-Podman's rootless UID/GID mappings and are specific to Podman.
+the two copies to the UID and GID supplied to Docker with `--user`.
+Adapt only the launch command below with a distinct container name,
+the copied volumes and the new image ID. The Podman backup commands
+above use Podman's rootless UID/GID mappings.
 
 On enforcing SELinux hosts, follow the
 [Docker SELinux prerequisites](#selinux-discovery) before starting.
 
 ```sh
-docker run -d --name ps-printer-app --network host --cap-drop=ALL \
+docker build -f Containerfile -t ps-printer-app:local . &&
+docker run -d --pull=never --name ps-printer-app --network host --cap-drop=ALL \
     --user "$(id -u):$(id -g)" --group-add lp \
     --tmpfs "/var/run/ps-printer-app:rw,uid=$(id -u),gid=$(id -g),mode=0700" \
     -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro \
@@ -728,17 +737,16 @@ sudo udevadm control --reload &&
 sudo udevadm trigger --subsystem-match=usb --action=change
 ```
 
-The application only finds USB printers that were connected when the
-container started. After you connect or switch on a printer, run
-`systemctl --user restart ps-printer-app.service`. A container started
-with `podman run` can't restart after its printer was reconnected:
-remove it with `podman rm -f ps-printer-app` and run it again.
+If a USB printer is missing after reconnecting it, restart the Quadlet
+with `systemctl --user restart ps-printer-app.service` to rebuild the
+device mapping. With direct Podman, stop and recreate the container
+using the same data and spool volumes if the old device mapping is stale.
 
-**USB printers with Docker.** No udev rule is needed: `--group-add lp`
-gives the application the host's `lp` group (GID 7 in the image and on
-Fedora and Ubuntu). To find a printer that is switched off and on
-again without restarting the container, add these options before the
-image name instead of `--device`:
+**USB printers with Docker.** If the host gives printer nodes to
+`lp` and that group has the same numeric GID as the image's group,
+`--group-add lp` can grant access to the device. To allow newly
+connected USB printer nodes, add these options before the image name
+in place of `--device`:
 
 ```sh
     -v /dev/bus/usb:/dev/bus/usb -v /run/udev:/run/udev:ro \
@@ -791,14 +799,31 @@ service journal or `podman logs ps-printer-app` / `docker logs ps-printer-app`.
 For `Unable to initialize DNS-SD: Access denied`, check the running
 process label and [SELinux configuration](#selinux-discovery) on an
 enforcing host. Check the host logs for SELinux
-(`sudo ausearch -m avc,user_avc -ts recent`) or AppArmor
-(`sudo journalctl -k | grep DENIED`, or `/var/log/audit/audit.log`
-when auditd runs) denials and compare the security options with the
-examples above.
+(`sudo ausearch -m avc,user_avc -ts recent`) or AppArmor denials.
+On AppArmor hosts with auditd, check for `USER_AVC` records in
+`/var/log/audit/audit.log` as well as kernel messages. Compare the
+active profile or label with the examples above.
 
-If jobs fail or queues disappear, check write access to the runtime
-directory (`/var/run/ps-printer-app`), saved state file, data, `ppd`
-and spool directories. To recover a Podman upgrade, use the
+If jobs fail or queues disappear, check write access as the running
+container's user. For Podman and Quadlet, for example:
+
+```sh
+podman exec ps-printer-app sh -ec '
+    for dir in /run/ps-printer-app /var/lib/ps-printer-app \
+               /var/lib/ps-printer-app/ppd /var/spool/ps-printer-app; do
+        test -d "$dir" && test -w "$dir" || { printf "Cannot write %s\n" "$dir" >&2; exit 1; }
+    done
+'
+podman exec ps-printer-app cat /proc/self/mountinfo | grep ' /run/ps-printer-app .* - tmpfs '
+```
+
+Use the trial name during an upgrade, or `docker exec` for Docker.
+With an older Podman launch command using `/var/run/ps-printer-app`,
+`podman inspect` can warn about the destination even when Linux has
+mounted the tmpfs at `/run/ps-printer-app`. The checks above show the
+effective mount and whether the process can write to the directories.
+
+To recover a Podman upgrade, use the
 [rollback procedure](#roll-back-an-upgrade). With Docker, stop the
 trial and restart the old deployment with the original pair, or
 restore both backups into fresh volumes and recreate the old
