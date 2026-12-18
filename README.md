@@ -324,25 +324,74 @@ finding it after a few minutes. On RHEL-compatible hosts, install Avahi with
 `sudo systemctl enable --now avahi-daemon`.
 
 **Host security policy.** The application registers its queues with
-the host's Avahi daemon over the system bus. Two default policies block
-that, and the web page then works while the queue stays invisible:
+the host's Avahi daemon over the system bus. Host policy can block
+discovery even when the web interface and direct IPP printing work.
 
-- **SELinux** (Fedora, Silverblue, Kinoite, Universal Blue images such
-  as Bluefin, Aurora and Bazzite, openSUSE Tumbleweed and Leap 16,
-  RHEL, CentOS Stream and rebuilds such as AlmaLinux and Rocky Linux):
-  the default container type `container_t` may not write to the host's
-  system bus socket. The Quadlet and both run examples therefore turn
-  off SELinux labelling for this one container
-  (`SecurityLabelDisable=true`, `--security-opt label=disable`). The
-  container still runs without root, as your user, with all
-  capabilities dropped. It can reach the host's system bus with the
-  same rights as your user account. On hosts without SELinux the
-  option has no effect. To keep SELinux confinement instead, see
-  "Optional: keep SELinux confinement" below.
+- **SELinux:** The default container type can be denied write access
+  to the system bus socket. For discovery on an enforcing host, use
+  the [app-specific SELinux policy](#selinux-discovery) before starting.
 - **AppArmor with D-Bus mediation** (Ubuntu, Linux Mint and other
   Ubuntu-based systems): Docker's default profile denies the bus call
   that starts DNS-SD. Load the narrow profile shipped in
   `packaging/apparmor/` as described under Docker below. Rootless Podman is not affected.
+
+### SELinux discovery
+
+The examples keep the container runtime's default SELinux confinement.
+On an enforcing host, install the app policy before enabling the
+`ps_printer_app_t` type for DNS-SD. Direct IPP can work with the default
+type even when it cannot advertise the queue.
+
+With `container-selinux` installed on the host, load the policy from
+this checkout:
+
+```sh
+sudo semodule -i packaging/selinux/ps_printer_app.cil
+```
+
+The module uses a dedicated container type and adds the system D-Bus
+and Avahi permissions it needs. It also includes permissions for
+mapped USB printer devices. The default `container_t` rules are unchanged.
+
+- **Quadlet:** In the installed or trial copy, uncomment
+  `SecurityLabelType=ps_printer_app_t` before reloading and starting the
+  unit. If an older unit has `SecurityLabelDisable=true`, remove that
+  setting when switching it to the dedicated type.
+- **Direct Podman:** Add `--security-opt label=type:ps_printer_app_t`
+  to the launch example before the image name.
+- **Docker Engine on Linux:** The daemon must have
+  [SELinux support enabled](https://docs.docker.com/reference/cli/dockerd/).
+  Check `docker info --format '{{json .SecurityOptions}}'` for
+  `name=selinux` before using the same label option. Verify the running
+  container's label with `docker inspect -f '{{.ProcessLabel}}' ps-printer-app`.
+
+After starting with Podman or Quadlet, check the running container's
+type and host enforcement:
+
+```sh
+getenforce
+podman container inspect -f '{{.ProcessLabel}}' ps-printer-app
+```
+
+Expect `Enforcing` and a process label with type `ps_printer_app_t`. Use
+the trial container name when checking an upgrade. The dedicated type
+was verified with rootless Quadlet on Fedora Cloud 45, including
+discovery and printing after restart. Other SELinux distributions,
+Docker and USB need separate verification.
+
+To remove the module, stop all containers using the type. Comment out
+the type in each Quadlet and remove the label option from direct-run
+commands. For Quadlet, run `systemctl --user daemon-reload`. Then remove
+the module:
+
+```sh
+sudo semodule -r ps_printer_app
+```
+
+Start the Quadlet again, or recreate the direct-run container with its
+existing app volumes and the updated command. The container will use
+the runtime's default label. Queue discovery may be unavailable until
+the app policy is restored.
 
 **First installation only.** The standard launch examples below use the
 default container and volume names. For an existing installation, use
@@ -481,6 +530,12 @@ fi
         -e '/^\[Install\]/,$d' \
         packaging/quadlet/ps-printer-app.container > "$trial_unit"
 )
+```
+
+On enforcing SELinux hosts, apply the [app-specific policy](#selinux-discovery)
+to `$trial_unit` before starting it.
+
+```sh
 systemctl --user daemon-reload
 systemctl --user start "$trial_name.service"
 ```
@@ -544,7 +599,13 @@ podman build -f Containerfile -t localhost/ps-printer-app:local . &&
 mkdir -p "$HOME/.config/containers/systemd" &&
 sed 's|^Image=.*|Image=localhost/ps-printer-app:local|' \
     packaging/quadlet/ps-printer-app.container \
-    > "$HOME/.config/containers/systemd/ps-printer-app.container" &&
+    > "$HOME/.config/containers/systemd/ps-printer-app.container"
+```
+
+On enforcing SELinux hosts, apply the [app-specific policy](#selinux-discovery)
+to the installed unit before starting it.
+
+```sh
 systemctl --user daemon-reload &&
 systemctl --user start ps-printer-app.service &&
 systemctl --user status ps-printer-app.service
@@ -581,13 +642,14 @@ options as the Quadlet. The `U` option gives your user ownership of
 the runtime directory and of the two named volumes, which only this
 application uses. Don't add `U` to bind mounts of host directories
 that other programs use, such as a shared PPD collection. As with the
-Quadlet, the first start can take several minutes.
+Quadlet, the first start can take several minutes. On enforcing
+SELinux hosts, apply the [app-specific policy](#selinux-discovery)
+before running the container.
 
 ```sh
 podman build -f Containerfile -t localhost/ps-printer-app:local . &&
 podman run -d --name ps-printer-app --network host --cap-drop=ALL \
     --userns=keep-id --user "$(id -u):$(id -g)" --group-add lp \
-    --security-opt label=disable \
     --tmpfs /var/run/ps-printer-app:rw,U,mode=0700 \
     -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro \
     -v ps-printer-app-data:/var/lib/ps-printer-app:U \
@@ -634,56 +696,18 @@ the two copies to the UID and GID supplied to Docker with `--user`. Use a distin
 volumes in the launch command below. The Podman commands above use
 Podman's rootless UID/GID mappings and are specific to Podman.
 
-Start the container:
+On enforcing SELinux hosts, follow the
+[Docker SELinux prerequisites](#selinux-discovery) before starting.
 
 ```sh
 docker run -d --name ps-printer-app --network host --cap-drop=ALL \
     --user "$(id -u):$(id -g)" --group-add lp \
-    --security-opt label=disable \
     --tmpfs "/var/run/ps-printer-app:rw,uid=$(id -u),gid=$(id -g),mode=0700" \
     -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro \
     -v ps-printer-app-data:/var/lib/ps-printer-app \
     -v ps-printer-app-spool:/var/spool/ps-printer-app \
     ps-printer-app:local
 ```
-
-### Optional: keep SELinux confinement
-
-Instead of turning labelling off, SELinux hosts can run the container
-in a dedicated type, `ps_printer_app_t`. The module adds D-Bus access
-to the bus daemon and Avahi only; other containers are unchanged. Like
-every container type, `ps_printer_app_t` also inherits the base
-policy's D-Bus rules for services such as systemd-logind and
-systemd-resolved. Other system services, for example systemd and
-NetworkManager, stay denied. Install the module once. It needs only
-container-selinux, which these hosts already have, and works on Fedora
-Atomic and Universal Blue images without layering packages.
-
-```sh
-sudo semodule -i packaging/selinux/ps_printer_app.cil
-```
-
-The module includes access to USB printer device nodes
-(`usb_device_t`) for the `/dev/bus/usb` mapping.
-
-Then replace `SecurityLabelDisable=true` with
-`SecurityLabelType=ps_printer_app_t` in the installed unit, or
-`--security-opt label=disable` with
-`--security-opt label=type:ps_printer_app_t` in the `podman run` or
-`docker run` command. Check the label with
-`podman inspect -f '{{.ProcessLabel}}' ps-printer-app`.
-
-Docker applies SELinux labels only when its daemon has SELinux
-support turned on. Fedora's and openSUSE's Docker packages do this.
-Docker CE from download.docker.com doesn't: add
-`"selinux-enabled": true` to `/etc/docker/daemon.json` and restart
-Docker, or the label option is ignored and the container runs
-unconfined (`spc_t`).
-
-To remove the module, first stop the container and switch the unit or
-command back to disabled labelling, then run
-`sudo semodule -r ps_printer_app`. A container that asks for the type
-without the module installed fails to start.
 
 ### Optional devices and PPDs
 
@@ -764,9 +788,10 @@ To supply an existing PPD collection, add
 If discovery fails, check host Avahi, the host firewall (UDP 5353 and
 TCP 8000), multicast DNS on the LAN and the
 service journal or `podman logs ps-printer-app` / `docker logs ps-printer-app`.
-`Unable to initialize DNS-SD: Access denied` means a security policy
-blocked the system bus. Check the host logs for SELinux
-(`sudo ausearch -m avc -ts recent`) or AppArmor
+For `Unable to initialize DNS-SD: Access denied`, check the running
+process label and [SELinux configuration](#selinux-discovery) on an
+enforcing host. Check the host logs for SELinux
+(`sudo ausearch -m avc,user_avc -ts recent`) or AppArmor
 (`sudo journalctl -k | grep DENIED`, or `/var/log/audit/audit.log`
 when auditd runs) denials and compare the security options with the
 examples above.

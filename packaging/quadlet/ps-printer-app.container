@@ -24,10 +24,9 @@ Volume=/run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro
 Volume=ps-printer-app-data:/var/lib/ps-printer-app:U
 Volume=ps-printer-app-spool:/var/spool/ps-printer-app:U
 DropCapability=ALL
-# container_t may not write to the host's system bus socket, so with
-# SELinux labels on, the queue is never advertised over DNS-SD. The
-# container stays rootless, runs as the login user and has no capabilities.
-SecurityLabelDisable=true
+# Use the runtime's default confinement. On enforcing SELinux hosts,
+# install the app policy before enabling this type for DNS-SD (see README).
+#SecurityLabelType=ps_printer_app_t
 
 [Service]
 Restart=on-failure
