@@ -306,24 +306,43 @@ and multicast DNS on the LAN. The application runs with your UID
 and GID and uses the image's `lp` group for access to printer files
 and backends.
 
+If the host runs a firewall, allow incoming multicast DNS (UDP 5353)
+and TCP port 8000. With firewalld (Fedora, RHEL, CentOS Stream,
+Rocky Linux, AlmaLinux, openSUSE):
+
+```sh
+sudo firewall-cmd --permanent --add-service=mdns &&
+sudo firewall-cmd --permanent --add-port=8000/tcp &&
+sudo firewall-cmd --reload
+```
+
+If your interface is not in the default zone, add `--zone=<zone>` to
+the first two commands. Without these rules the web interface works on
+the host itself, but other machines cannot print to the queue and stop
+finding it after a few minutes. On RHEL-compatible hosts, install Avahi with
+`sudo dnf install avahi` and start it with
+`sudo systemctl enable --now avahi-daemon`.
+
 **Host security policy.** The application registers its queues with
 the host's Avahi daemon over the system bus. Two default policies block
 that, and the web page then works while the queue stays invisible:
 
 - **SELinux** (Fedora, Silverblue, Kinoite, Universal Blue images such
-  as Bluefin, Aurora and Bazzite, openSUSE Tumbleweed and Leap 16):
+  as Bluefin, Aurora and Bazzite, openSUSE Tumbleweed and Leap 16,
+  RHEL, CentOS Stream and rebuilds such as AlmaLinux and Rocky Linux):
   the default container type `container_t` may not write to the host's
   system bus socket. The Quadlet and both run examples therefore turn
   off SELinux labelling for this one container
   (`SecurityLabelDisable=true`, `--security-opt label=disable`). The
   container still runs without root, as your user, with all
-  capabilities dropped. On hosts without SELinux the option has no
-  effect. To keep SELinux confinement instead, see
+  capabilities dropped. It can reach the host's system bus with the
+  same rights as your user account. On hosts without SELinux the
+  option has no effect. To keep SELinux confinement instead, see
   "Optional: keep SELinux confinement" below.
-- **AppArmor with D-Bus mediation** (Ubuntu, Linux Mint): Docker's
-  default profile denies the bus call that starts DNS-SD. Load the
-  narrow profile shipped in `packaging/apparmor/` as described under
-  Docker below. Rootless Podman is not affected.
+- **AppArmor with D-Bus mediation** (Ubuntu, Linux Mint and other
+  Ubuntu-based systems): Docker's default profile denies the bus call
+  that starts DNS-SD. Load the narrow profile shipped in
+  `packaging/apparmor/` as described under Docker below. Rootless Podman is not affected.
 
 **First installation only.** The commands below reuse a local image
 tag and named volumes. The Quadlet example overwrites any existing
@@ -363,10 +382,18 @@ systemctl --user status ps-printer-app.service
 
 Install this unit only in the **user** manager. It supplies your UID
 and GID through `%U` and `%G`. Quadlet processes `WantedBy=default.target`
-during reload, so the service starts at subsequent logins.
+during reload. Without lingering, the service starts when you log in
+and stops when your last session ends. To keep it running from boot
+without a login, enable lingering once:
+
+```sh
+sudo loginctl enable-linger "$USER"
+loginctl show-user "$USER" -p Linger
+```
 
 The first start can take several minutes while Podman prepares the
-image for your user namespace. The unit has no startup deadline.
+image for your user namespace. With Podman 4 on slow disks it can take
+much longer, once per user. The unit has no startup deadline.
 The unit can become active before the web interface responds.
 Check progress from another terminal with
 `journalctl --user -fu ps-printer-app.service`. To verify which image
@@ -383,7 +410,8 @@ To run without systemd, use the same identity, mounts and security
 options as the Quadlet. The `U` option gives your user ownership of
 the runtime directory and of the two named volumes, which only this
 application uses. Don't add `U` to bind mounts of host directories
-that other programs use, such as a shared PPD collection.
+that other programs use, such as a shared PPD collection. As with the
+Quadlet, the first start can take several minutes.
 
 ```sh
 podman build -f Containerfile -t localhost/ps-printer-app:local . &&
@@ -404,8 +432,14 @@ whole command as root would select UID 0 for the application.
 The temporary mount hides the image's working directory. Give it the
 same UID and GID as the application so it can write there.
 
-On Ubuntu and Linux Mint, install the AppArmor profile first. It is
-Docker's default profile plus access to the bus daemon and Avahi only.
+On hosts whose system bus enforces AppArmor rules (Ubuntu, Linux Mint
+and other Ubuntu-based systems), install the AppArmor profile first.
+To check, run
+`sudo journalctl -b -u dbus.service -g 'AppArmor D-Bus mediation is enabled'`.
+If it prints a line, you need the profile. If it prints nothing
+(for example on Debian, openSUSE or Arch), Docker's default profile
+works and you can skip this step. The profile is Docker's default
+profile plus messages to and from the bus daemon and Avahi only.
 AppArmor loads it again at boot.
 
 ```sh
@@ -414,8 +448,7 @@ sudo apparmor_parser -r -W /etc/apparmor.d/docker-ps-printer-app
 ```
 
 On those hosts, add `--security-opt apparmor=docker-ps-printer-app`
-to the `docker run` command below, before the image name. Other
-distributions don't need it.
+to the `docker run` command below, before the image name.
 
 Build the image:
 
@@ -450,15 +483,21 @@ docker run -d --name ps-printer-app --network host --cap-drop=ALL \
 ### Optional: keep SELinux confinement
 
 Instead of turning labelling off, SELinux hosts can run the container
-in a dedicated type, `ps_printer_app_t`. It is the default container
-type plus access to the system bus and Avahi only; other containers
-are unchanged. Install the module once. It needs only
+in a dedicated type, `ps_printer_app_t`. The module adds D-Bus access
+to the bus daemon and Avahi only; other containers are unchanged. Like
+every container type, `ps_printer_app_t` also inherits the base
+policy's D-Bus rules for services such as systemd-logind and
+systemd-resolved. Other system services, for example systemd and
+NetworkManager, stay denied. Install the module once. It needs only
 container-selinux, which these hosts already have, and works on Fedora
 Atomic and Universal Blue images without layering packages.
 
 ```sh
 sudo semodule -i packaging/selinux/ps_printer_app.cil
 ```
+
+The module includes access to USB printer device nodes
+(`usb_device_t`) for the `/dev/bus/usb` mapping.
 
 Then replace `SecurityLabelDisable=true` with
 `SecurityLabelType=ps_printer_app_t` in the installed unit, or
@@ -467,6 +506,13 @@ Then replace `SecurityLabelDisable=true` with
 `docker run` command. Check the label with
 `podman inspect -f '{{.ProcessLabel}}' ps-printer-app`.
 
+Docker applies SELinux labels only when its daemon has SELinux
+support turned on. Fedora's and openSUSE's Docker packages do this.
+Docker CE from download.docker.com doesn't: add
+`"selinux-enabled": true` to `/etc/docker/daemon.json` and restart
+Docker, or the label option is ignored and the container runs
+unconfined (`spc_t`).
+
 To remove the module, first stop the container and switch the unit or
 command back to disabled labelling, then run
 `sudo semodule -r ps_printer_app`. A container that asks for the type
@@ -474,22 +520,66 @@ without the module installed fails to start.
 
 ### Optional devices and PPDs
 
-The Quadlet skips the USB device mapping if `/dev/bus/usb` is absent.
-For direct runs, add `--device /dev/bus/usb:/dev/bus/usb:rwm` before
-the image name only if you need USB and the path exists. Your account
-also needs access to the printer. To supply an existing PPD collection,
-add `-v /path/to/my/ppds:/usr/share/ppd/custom:ro` before the image name.
+The Quadlet maps `/dev/bus/usb` if it exists when the user manager
+loads the unit and skips it otherwise. For `podman run`, add
+`--device /dev/bus/usb:/dev/bus/usb:rwm` before the image name.
+
+**USB printers with Podman.** The application opens the printer as
+your user. Distributions create USB printer device nodes as `root:lp`
+with mode 0664, and the container's `lp` group is not the host's, so
+the printer is not listed and jobs never start. Give your user the
+printer nodes with a udev rule:
+
+```sh
+echo 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:0701??:*", OWNER="'"$USER"'"' |
+    sudo tee /etc/udev/rules.d/70-ps-printer-app-usb.rules &&
+sudo udevadm control --reload &&
+sudo udevadm trigger --subsystem-match=usb --action=change
+```
+
+The application only finds USB printers that were connected when the
+container started. After you connect or switch on a printer, run
+`systemctl --user restart ps-printer-app.service`. A container started
+with `podman run` can't restart after its printer was reconnected:
+remove it with `podman rm -f ps-printer-app` and run it again.
+
+**USB printers with Docker.** No udev rule is needed: `--group-add lp`
+gives the application the host's `lp` group (GID 7 in the image and on
+Fedora and Ubuntu). To find a printer that is switched off and on
+again without restarting the container, add these options before the
+image name instead of `--device`:
+
+```sh
+    -v /dev/bus/usb:/dev/bus/usb -v /run/udev:/run/udev:ro \
+    --device-cgroup-rule='c 189:* rmw' \
+```
+
+If a job was sent while the printer was off and the application
+restarted before the printer came back, the queue stays paused. Resume
+it with `podman exec ps-printer-app ps-printer-app resume -d QUEUE`
+(or `docker exec ...`). The job that was printing at that time stays
+in the processing state; send it again.
+
+To supply an existing PPD collection, add
+`-v /path/to/my/ppds:/usr/share/ppd/custom:ro` before the image name.
 
 ### Check printing, discovery and persistence
 
-1. Open <http://localhost:8000/> and choose **Add Printer**. Give the
-   queue a unique name. If your raw TCP PostScript printer isn't listed,
-   choose **Network Printer** under **Device**. In **Hostname/IP Address**,
-   enter the printer's hostname or IP address without the `socket://`
-   prefix. For example, use `192.0.2.10` for the default port (9100)
-   or `192.0.2.10:9101` if the printer uses port 9101.
-   Select the matching driver. For a custom driver, upload its PPD on
-   **Add PPD files** before creating the queue.
+1. Open <http://localhost:8000/> and choose **Add Printer**. The
+   administration pages only accept connections from the application
+   host itself. On a headless host, forward the port first, for example
+   `ssh -L 8000:localhost:8000 user@host`, and open the same address.
+   Give the queue a unique name. If your raw TCP PostScript printer
+   isn't listed, choose **Network Printer** under **Device**. In
+   **Hostname/IP Address**, enter the printer's hostname or IP address
+   without the `socket://` prefix. For example, use `192.0.2.10` for
+   the default port (9100) or `192.0.2.10:9101` if the printer uses
+   port 9101. Under **Driver Name**, select the matching driver, for
+   example **Generic PostScript Printer (en)**. For a custom driver,
+   upload its PPD with **Add PPD Files** on the home page (button
+   **Add PPDs**) before creating the queue. It then appears in the
+   driver list with the suffix `- USER-ADDED`. **Print Test Page** on
+   the printer's page sends a quick test job.
 2. From a second machine on the same network, run
    `avahi-browse -rt _ipp._tcp` with Avahi installed. Look for the
    queue on the application host, port 8000. Check the resource path
@@ -504,7 +594,8 @@ add `-v /path/to/my/ppds:/usr/share/ppd/custom:ro` before the image name.
    PPD are still available. Find the same queue UUID and print from
    the second machine again without re-adding the printer.
 
-If discovery fails, check host Avahi, multicast DNS on the LAN and the
+If discovery fails, check host Avahi, the host firewall (UDP 5353 and
+TCP 8000), multicast DNS on the LAN and the
 service journal or `podman logs ps-printer-app` / `docker logs ps-printer-app`.
 `Unable to initialize DNS-SD: Access denied` means a security policy
 blocked the system bus. Check the host logs for SELinux
