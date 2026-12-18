@@ -44,5 +44,6 @@ profile docker-ps-printer-app flags=(attach_disconnected,mediate_deleted) {
   # Talk to the bus daemon and to Avahi, nothing else on the system bus.
   dbus (send) bus=system path=/org/freedesktop/DBus interface=org.freedesktop.DBus peer=(name=org.freedesktop.DBus),
   dbus (send) bus=system peer=(name=org.freedesktop.Avahi),
-  dbus (receive) bus=system peer=(label=unconfined),
+  dbus (receive) bus=system path=/org/freedesktop/DBus interface=org.freedesktop.DBus peer=(name=org.freedesktop.DBus),
+  dbus (receive) bus=system interface=org.freedesktop.Avahi.* peer=(label=unconfined),
 }
