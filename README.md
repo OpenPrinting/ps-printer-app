@@ -369,15 +369,17 @@ After starting with Podman or Quadlet, check the running container's
 type and host enforcement:
 
 ```sh
-getenforce
+/usr/sbin/getenforce
 podman container inspect -f '{{.ProcessLabel}}' ps-printer-app
 ```
 
 Expect `Enforcing` and a process label with type `ps_printer_app_t`. Use
 the trial container name when checking an upgrade. The dedicated type
-was verified with rootless Quadlet on Fedora Cloud 45, including
-discovery and printing after restart. Other SELinux distributions,
-Docker and USB need separate verification.
+was verified on Fedora Cloud 45 and openSUSE Tumbleweed with Quadlet,
+direct Podman and Docker, and on Fedora Silverblue 45 with Quadlet and
+direct Podman. The checks covered discovery and printing after restart
+and the copy-first upgrade and rollback. An emulated USB printer was
+verified with rootless Quadlet on Fedora Cloud 45.
 
 To remove the module, stop all containers using the type. Comment out
 the type in each Quadlet and remove the label option from direct-run
@@ -415,7 +417,11 @@ drop-ins.
 
 #### Create the backup and trial volumes
 
-In a fresh POSIX shell, set the old container name, old systemd service
+Start a separate shell with `sh` and paste this block and the
+following ones into it. The blocks use `set -eu` and `exit`, so a failed
+check ends that shell instead of continuing with missing values, and
+your login shell stays open. If it ends, fix the cause and start again
+from this block. Set the old container name, old systemd service
 name if applicable, and new local image tag. The commands inspect the
 running deployment to find the actual volume names before stopping it.
 The data volume contains settings and uploaded PPDs. The spool volume
@@ -680,8 +686,8 @@ profile for discovery. Check for the mediation message with
 `sudo journalctl -b -u dbus.service -g 'AppArmor D-Bus mediation is enabled'`.
 If the message is absent, check actual queue discovery and the audit log.
 A denied system-bus `Hello` call under `docker-default` indicates this
-failure. The comparison verified the profile on Ubuntu 24.04 and 26.04
-and on Mint 22.3 with the released Rockcraft image. The profile allows
+failure. The profile was verified on Ubuntu 24.04 and 26.04 and on
+Linux Mint 22.3 with images built from the Containerfile. It allows
 system-bus traffic needed by Avahi and allows the runtime to stop the
 container cleanly.
 
@@ -694,15 +700,9 @@ Add `--security-opt apparmor=docker-ps-printer-app` to the launch command
 before the image name. After startup, check the active profile with
 `docker inspect --format '{{.AppArmorProfile}}' ps-printer-app`.
 
-For an existing Docker deployment, build the new image under a separate
-tag before stopping the old service. Back up both
-actual mounts with their numeric owners and modes, and restore the
-pair under two new Docker volume names. Keep the old container, image
-and original pair for rollback. For a UID change, set the owner of
-the two copies to the UID and GID supplied to Docker with `--user`.
-Adapt only the launch command below with a distinct container name,
-the copied volumes and the new image ID. The Podman backup commands
-above use Podman's rootless UID/GID mappings.
+The command below is for a first installation. For an existing Docker
+deployment, use the [Docker upgrade procedure](#copy-first-upgrades-with-docker)
+instead.
 
 On enforcing SELinux hosts, follow the
 [Docker SELinux prerequisites](#selinux-discovery) before starting.
@@ -711,12 +711,88 @@ On enforcing SELinux hosts, follow the
 docker build -f Containerfile -t ps-printer-app:local . &&
 docker run -d --pull=never --name ps-printer-app --network host --cap-drop=ALL \
     --user "$(id -u):$(id -g)" --group-add lp \
-    --tmpfs "/var/run/ps-printer-app:rw,uid=$(id -u),gid=$(id -g),mode=0700" \
+    --tmpfs "/run/ps-printer-app:rw,uid=$(id -u),gid=$(id -g),mode=0700" \
     -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro \
     -v ps-printer-app-data:/var/lib/ps-printer-app \
     -v ps-printer-app-spool:/var/spool/ps-printer-app \
     ps-printer-app:local
 ```
+
+### Copy-first upgrades with Docker
+
+Build the new image under a separate tag before stopping the old
+container, and drain its print jobs. Docker keeps volume data under
+`/var/lib/docker/volumes`, which only root can read, so the backup and
+restore steps use `sudo`. The old container, its image and both
+original volumes stay untouched for rollback.
+
+Start a separate shell with `sh` and paste the blocks of this section
+into it, as for the Podman upgrade. Set the old container name and the
+new image tag first:
+
+```sh
+set -eu
+old_container=ps-printer-app
+new_image=ps-printer-app:local
+
+mounted_volume() {
+    docker container inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Destination .Name}}{{end}}{{end}}' "$old_container" |
+        awk -v path="$1" '$1 == path { print $2 }'
+}
+old_data=$(mounted_volume /var/lib/ps-printer-app)
+old_spool=$(mounted_volume /var/spool/ps-printer-app)
+if [ -z "$old_data" ] || [ -z "$old_spool" ] || [ "$old_data" = "$old_spool" ]; then
+    printf 'Expected separate named data and spool volumes.\n' >&2
+    exit 1
+fi
+new_id=$(docker image inspect --format '{{.Id}}' "$new_image")
+docker stop "$old_container"
+
+backup_dir=$(mktemp -d "$HOME/ps-printer-app-docker-upgrade.XXXXXXXX")
+trial_name="ps-printer-app-trial-${backup_dir##*.}"
+for part in data spool; do
+    if [ "$part" = data ]; then volume=$old_data; else volume=$old_spool; fi
+    source=$(docker volume inspect --format '{{.Mountpoint}}' "$volume")
+    sudo tar --acls --xattrs --numeric-owner -cpf "$backup_dir/$part.tar" -C "$source" .
+    docker volume create "$trial_name-$part"
+    dest=$(docker volume inspect --format '{{.Mountpoint}}' "$trial_name-$part")
+    sudo tar --acls --xattrs --numeric-owner --same-owner -xpf "$backup_dir/$part.tar" -C "$dest"
+    sudo chown -R "$(id -u):$(id -g)" "$dest"
+done
+printf 'Backup: %s\nTrial: %s\n' "$backup_dir" "$trial_name"
+```
+
+The `chown` gives the copies to the UID and GID that the new container
+runs with. Earlier images ran the application as UID 1001.
+
+Start the trial with the same options as a first installation, plus
+the security option you selected for this host (AppArmor profile or
+SELinux type):
+
+```sh
+docker run -d --pull=never --name "$trial_name" --network host --cap-drop=ALL \
+    --user "$(id -u):$(id -g)" --group-add lp \
+    --tmpfs "/run/ps-printer-app:rw,uid=$(id -u),gid=$(id -g),mode=0700" \
+    -v /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro \
+    -v "$trial_name-data:/var/lib/ps-printer-app" \
+    -v "$trial_name-spool:/var/spool/ps-printer-app" \
+    "$new_id"
+```
+
+Check the old queues, save a queue change and print a test page.
+Restart with `docker restart "$trial_name"` and check again.
+
+To roll back, stop the trial and start the old container on its
+original volumes:
+
+```sh
+docker stop "$trial_name"
+docker start "$old_container"
+```
+
+To keep the trial, remove the old container once you've accepted the
+upgrade, and keep the backup directory until then. It may contain
+print data, so keep it private.
 
 ### Optional devices and PPDs
 
