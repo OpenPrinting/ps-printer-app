@@ -344,24 +344,194 @@ that, and the web page then works while the queue stays invisible:
   that starts DNS-SD. Load the narrow profile shipped in
   `packaging/apparmor/` as described under Docker below. Rootless Podman is not affected.
 
-**First installation only.** The commands below reuse a local image
-tag and named volumes. The Quadlet example overwrites any existing
-unit at the same path.
+**First installation only.** The standard launch examples below use the
+default container and volume names. For an existing installation, use
+the upgrade procedure with distinct names to preserve a rollback path.
 
-**Upgrading?** Drain the print queue and stop the old service or
-container. Save the previous image under a separate tag and back up
-the unit and both volumes. `ps-printer-app-data` holds queue settings
-and uploaded PPDs. `ps-printer-app-spool` holds jobs.
+### Copy-first upgrades with rootless Podman
 
-Earlier images ran the application as UID 1001, so existing volumes
-belong to that UID. With Podman, the `U` option on both volumes gives
-them to your user at the next start, so the Quadlet and the
-`podman run` example below take over old volumes without extra steps.
-With Docker, change the owner once before the first start of the new
-container (shown under Docker below). Afterwards, check that existing
-queues are listed, save a queue change and print again after a restart.
-To keep the old volumes for rollback, test with copies under new names
-and substitute those names in the unit or run command.
+Run these commands on the Linux Podman host, as the user who owns the
+existing deployment. They assume two dedicated local named volumes
+and GNU tar. Use the same user and UID/GID mappings when restoring.
+If you use bind mounts, a volume driver, or shared data, use your
+storage system's snapshot and recovery procedure instead.
+
+Build or load the new image under a separate local tag before stopping
+the old service. Record the existing queue names, UUIDs and settings.
+Drain print jobs and pause new submissions during the trial. Keep the
+previous image, launch configuration and both original volumes until
+you've accepted the upgrade. If the old deployment uses Quadlet, note
+the old service name and save a copy of its source unit and any
+drop-ins.
+
+#### Create the backup and trial volumes
+
+In a fresh POSIX shell, set the old container name, old systemd service
+name if applicable, and new local image tag. The commands inspect the
+running deployment to find the actual volume names before stopping it.
+The data volume contains settings and uploaded PPDs. The spool volume
+holds submitted jobs.
+
+```sh
+set -eu
+old_container=ps-printer-app
+old_service=                      # Example: ps-printer-app.service
+new_image=localhost/ps-printer-app:local
+
+data_path=/var/lib/ps-printer-app
+spool_path=/var/spool/ps-printer-app
+old_image=$(podman container inspect --format '{{.Image}}' "$old_container")
+new_id=$(podman image inspect --format '{{.Id}}' "$new_image")
+mounted_volume() {
+    podman container inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Destination .Name}}{{end}}{{end}}' "$old_container" |
+        awk -v path="$1" '$1 == path { print $2 }'
+}
+old_data=$(mounted_volume "$data_path")
+old_spool=$(mounted_volume "$spool_path")
+if [ -z "$old_data" ] || [ -z "$old_spool" ] || [ "$old_data" = "$old_spool" ]; then
+    printf 'Expected separate named data and spool volumes.\n' >&2
+    exit 1
+fi
+for volume in "$old_data" "$old_spool"; do
+    config=$(podman volume inspect --format '{{.Driver}} {{len .Options}}' "$volume")
+    if [ "$config" != 'local 0' ]; then
+        printf 'Expected a plain local volume: %s\n' "$volume" >&2
+        exit 1
+    fi
+done
+
+if [ -n "$old_service" ]; then
+    systemctl --user stop "$old_service"
+else
+    podman stop "$old_container"
+fi
+
+backup_dir=$(mktemp -d "$HOME/ps-printer-app-upgrade.XXXXXXXX")
+trial_name="ps-printer-app-trial-${backup_dir##*.}"
+trial_data="$trial_name-data"
+trial_spool="$trial_name-spool"
+printf '%s\n' "Old container: $old_container" "Old service: $old_service" \
+    "Old image: $old_image" "Old data volume: $old_data" \
+    "Old spool volume: $old_spool" "Trial: $trial_name" > "$backup_dir/deployment.txt"
+printf 'Backup: %s\n' "$backup_dir"
+cat "$backup_dir/deployment.txt"
+```
+
+Confirm no other container or host process writes to either volume.
+Keep the old service stopped throughout the trial. The backup directory records the original image and mounts alongside
+both archives. Keep it private because it may contain print data.
+
+```sh
+snapshot_volume() (
+    writers=$(podman ps -q --filter "volume=$1")
+    if [ -n "$writers" ]; then
+        printf 'Volume still in use: %s\n' "$1" >&2
+        exit 1
+    fi
+    source=$(podman volume inspect --format '{{.Mountpoint}}' "$1")
+    podman unshare tar --acls --xattrs --numeric-owner --one-file-system \
+        -cf - -C "$source" . > "$2"
+)
+restore_volume() (
+    if podman volume exists "$1"; then
+        printf 'Volume already exists: %s\n' "$1" >&2
+        exit 1
+    else
+        test "$?" -eq 1 || exit 1
+    fi
+    podman volume create "$1"
+    podman run --rm --pull=never --network=none --cap-drop=ALL \
+        -v "$1:$3:nocopy" --entrypoint /bin/true "$old_image"
+    destination=$(podman volume inspect --format '{{.Mountpoint}}' "$1")
+    podman unshare tar --acls --xattrs --numeric-owner --same-owner \
+        -xpf - -C "$destination" < "$2"
+)
+
+snapshot_volume "$old_data" "$backup_dir/data.tar"
+snapshot_volume "$old_spool" "$backup_dir/spool.tar"
+restore_volume "$trial_data" "$backup_dir/data.tar" "$data_path"
+restore_volume "$trial_spool" "$backup_dir/spool.tar" "$spool_path"
+```
+
+#### Start and verify the trial
+
+For Quadlet, run this from the source directory for the new image. The
+trial uses its own unit and container names and stays out of login
+auto-start. Check that port 8000 is free before starting. The `:U`
+options in the new unit adjust ownership on the two trial volumes.
+Use the host policy configuration you selected for this deployment.
+
+```sh
+quadlet_dir="${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd"
+trial_unit="$quadlet_dir/$trial_name.container"
+mkdir -p "$quadlet_dir"
+if podman container exists "$trial_name"; then
+    printf 'Container already exists: %s\n' "$trial_name" >&2
+    exit 1
+else
+    test "$?" -eq 1 || exit 1
+fi
+(
+    set -C
+    sed -e "s|^Image=.*|Image=$new_id|" \
+        -e 's/^Network=host$/Pull=never\n&/' \
+        -e "s|^ContainerName=.*|ContainerName=$trial_name|" \
+        -e "s|^Volume=ps-printer-app-data:|Volume=$trial_data:|" \
+        -e "s|^Volume=ps-printer-app-spool:|Volume=$trial_spool:|" \
+        -e '/^\[Install\]/,$d' \
+        packaging/quadlet/ps-printer-app.container > "$trial_unit"
+)
+systemctl --user daemon-reload
+systemctl --user start "$trial_name.service"
+```
+
+For direct Podman, use the [deployment command below](#rootless-podman-without-quadlet)
+with `$trial_name` after `--name`, `$trial_data` and `$trial_spool` as
+the two volume sources, and the pinned `$new_id` as the image. Keep
+`:U` on the two trial volumes and use `--pull=never`.
+
+```sh
+podman container inspect --format '{{.Image}} {{range .Mounts}}{{if eq .Type "volume"}}{{println .Destination .Name}}{{end}}{{end}}' "$trial_name"
+```
+
+Confirm the image ID and both volume names match the trial. Check the
+old queues and custom PPDs, save a queue change, and print a test
+page. Restart with `systemctl --user restart "$trial_name.service"`
+or `podman restart "$trial_name"`. Verify the same queue UUIDs, the
+saved change, and a second test print. Keep the old deployment stopped
+if you make the trial permanent.
+
+#### Roll back an upgrade
+
+Drain the trial and stop its unit or container. Use the **trial**
+name with `systemctl --user stop` or `podman stop`, respectively.
+Keep its volumes if you need to recover settings or PPDs added since
+the backup.
+
+If the original pair is intact, start the original service with
+`systemctl --user start "$old_service"`, or start the original direct
+container with `podman start "$old_container"`. Switching images on
+the migrated volumes can leave the old UID unable to write.
+
+If the original volumes were changed or lost, restore **both** archives
+into fresh named volumes in the same rootless namespace. For example,
+while the shell variables and `restore_volume` function above are
+still set:
+
+```sh
+recovery_data="$trial_name-recovery-data"
+recovery_spool="$trial_name-recovery-spool"
+restore_volume "$recovery_data" "$backup_dir/data.tar" "$data_path"
+restore_volume "$recovery_spool" "$backup_dir/spool.tar" "$spool_path"
+```
+
+Recreate the old deployment from its saved launch configuration and
+`$old_image`, with a free container name and the two restored mounts.
+Use the old mount options. Leave `:U` off the restored volumes so the
+old numeric ownership remains intact. A restored snapshot contains
+the queues, settings and jobs present at backup time. Verify that the
+old version can save a new setting and print, then restart and verify
+both again.
 
 ### Rootless Podman with systemd Quadlet
 
@@ -456,16 +626,13 @@ Build the image:
 docker build -f Containerfile -t ps-printer-app:local .
 ```
 
-If you are upgrading volumes from an earlier image, give them to your
-user once before starting the new container:
-
-```sh
-docker run --rm --user 0 --security-opt label=disable --entrypoint chown \
-    -v ps-printer-app-data:/var/lib/ps-printer-app \
-    -v ps-printer-app-spool:/var/spool/ps-printer-app \
-    ps-printer-app:local -R "$(id -u):$(id -g)" \
-    /var/lib/ps-printer-app /var/spool/ps-printer-app
-```
+For an existing Docker deployment, stop the old service, back up both
+actual mounts with their numeric owners and modes, and restore the
+pair under two new Docker volume names. Keep the old container, image
+and original pair for rollback. For a UID change, set the owner of
+the two copies to the UID and GID supplied to Docker with `--user`. Use a distinct container name and the copied
+volumes in the launch command below. The Podman commands above use
+Podman's rootless UID/GID mappings and are specific to Podman.
 
 Start the container:
 
@@ -606,9 +773,12 @@ examples above.
 
 If jobs fail or queues disappear, check write access to the runtime
 directory (`/var/run/ps-printer-app`), saved state file, data, `ppd`
-and spool directories. To roll back, stop the new instance,
-restore the previous image and unit with the original volumes, reload
-the user manager if using Quadlet, and start the previous version.
+and spool directories. To recover a Podman upgrade, use the
+[rollback procedure](#roll-back-an-upgrade). With Docker, stop the
+trial and restart the old deployment with the original pair, or
+restore both backups into fresh volumes and recreate the old
+container with its saved configuration. Verify a saved change and
+print delivery after restarting.
 
 ### Notes for maintainers
 
