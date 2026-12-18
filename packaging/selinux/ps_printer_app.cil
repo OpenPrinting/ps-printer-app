@@ -48,3 +48,7 @@
     (allow ps_printer_app_t avahi_t (dbus (send_msg)))
     (allow avahi_t ps_printer_app_t (dbus (send_msg)))
 )
+
+; USB printers mapped with AddDevice=/--device /dev/bus/usb: libusb opens the
+; usbfs device nodes (usb_device_t) read-write and issues ioctls on them.
+(allow ps_printer_app_t usb_device_t (chr_file (getattr open read write ioctl)))
