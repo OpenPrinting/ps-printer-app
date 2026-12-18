@@ -293,6 +293,56 @@ new rules).
 You can edit the `/var/snap/ps-printer-app/common/cups/snmp.conf` file
 for configuring SNMP network printer discovery.
 
+The "Network Printer" entry on the "Add Printer" page only takes a
+host name or IP address and sends the jobs to port 9100 (socket). For
+a printer or print server which only accepts LPD/LPR jobs, and so also
+needs a queue name, add the printer on the command line with a
+`cups:lpd://` device URI:
+
+```
+ps-printer-app add -d PRINTERNAME -v cups:lpd://HOST/QUEUE -m DRIVER
+```
+
+`ps-printer-app drivers` lists the values for `DRIVER`. After that the
+printer appears in the web interface and you can configure it there as
+usual.
+
+Some manufacturer PPD files call an extra filter in a `*cupsFilter`
+line, for example to add user authentication or account tracking:
+
+```
+*cupsFilter: "application/vnd.cups-postscript 0 KMbeuEmpPS.pl"
+```
+
+The Snap's own filter directory is read-only, so install such a
+filter in `/var/snap/ps-printer-app/common/filter/`, owned by root and
+not writable by group or others:
+
+```
+sudo mkdir -p /var/snap/ps-printer-app/common/filter
+sudo install -o root -g root -m 0755 KMbeuEmpPS.pl /var/snap/ps-printer-app/common/filter/
+```
+
+Then change the `*cupsFilter` line of the PPD file to the absolute
+path of the filter before you add the PPD:
+
+```
+*cupsFilter: "application/vnd.cups-postscript 0 /var/snap/ps-printer-app/common/filter/KMbeuEmpPS.pl"
+```
+
+The filter runs inside the Snap, so it can only use programs which
+the Snap and its base snap contain, not programs installed on the
+host system. Shell scripts work. Perl scripts work only on Snap
+builds whose base snap contains Perl (core22 does, core26 does not).
+
+Without the filter the PPD file still works: jobs print with the
+options of the PPD file, but without the extra features of the filter.
+The "Add PPD files" page shows the results of a PPD file check, for
+example "Missing cupsFilter file", missing translation strings, or
+"wrong capitalization" for a filter with an absolute path. The PPD
+file is still added if it can be loaded; it then appears in the driver
+list marked "USER-ADDED".
+
 ## THE ROCK (OCI CONTAINER IMAGE)
 
 ### Install from DockerHub
