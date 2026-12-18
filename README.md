@@ -274,6 +274,25 @@ in order to work and such files are not supported by this Printer
 Application. The "Add PPD files" page shows warnings if such files get
 uploaded.
 
+For security, the `foomatic-rip` filter only runs the command lines
+and option settings of PPD files whose hashes it knows. The hashes
+for the PPD files included in the Snap are built in. If you add a PPD
+file which uses `foomatic-rip` (it has `*FoomaticRIPCommandLine`
+lines), jobs fail with "The value of the key FoomaticRIPCommandLine is
+not among the allowed values" until you add its hashes. Run this
+after adding the PPD file (it is in
+`/var/snap/ps-printer-app/common/ppd/` then):
+
+```
+sudo mkdir -p /var/snap/ps-printer-app/common/foomatic/hashes.d
+sudo ps-printer-app.foomatic-hash --ppd /var/snap/ps-printer-app/common/ppd/PPDFILE /var/snap/ps-printer-app/common/foomatic-values.txt /var/snap/ps-printer-app/common/foomatic/hashes.d/user.hashes
+```
+
+The hashes are used from the next job on, no restart is needed. Check
+the values listed in `/var/snap/ps-printer-app/common/foomatic-values.txt`
+before you trust a PPD file from an unknown source: they are the
+commands which `foomatic-rip` will run.
+
 See
 
 ```
