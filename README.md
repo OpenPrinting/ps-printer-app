@@ -428,8 +428,8 @@ the trial container name when checking an upgrade. The dedicated type
 was verified on Fedora Cloud 45 and openSUSE Tumbleweed with Quadlet,
 direct Podman and Docker, and on Fedora Silverblue 45 with Quadlet and
 direct Podman. The checks covered discovery and printing after restart
-and the copy-first upgrade and rollback. An emulated USB printer was
-verified with rootless Quadlet on Fedora Cloud 45.
+and the copy-first upgrade and rollback. An earlier test used an
+emulated USB printer with rootless Quadlet on Fedora Cloud 45.
 
 To remove the module, stop all containers using the type. Comment out
 the type in each Quadlet and remove the label option from direct-run
@@ -467,11 +467,13 @@ drop-ins.
 
 #### Create the backup and trial volumes
 
-Start a separate shell with `sh` and paste this block and the
-following ones into it. The blocks use `set -eu` and `exit`, so a failed
-check ends that shell instead of continuing with missing values, and
-your login shell stays open. If it ends, fix the cause and start again
-from this block. Set the old container name, old systemd service
+Start a separate shell by typing `sh` and pressing Enter. Run each
+block separately in that shell so the variables and functions persist.
+The commands use `set -eu` and `exit`. If the shell exits early, check
+the service and trial state before continuing. Use the names in
+`deployment.txt` for [rollback](#roll-back-an-upgrade).
+
+Set the old container name, old systemd service
 name if applicable, and new local image tag. The commands inspect the
 running deployment to find the actual volume names before stopping it.
 The data volume contains settings and uploaded PPDs. The spool volume
@@ -505,12 +507,6 @@ for volume in "$old_data" "$old_spool"; do
     fi
 done
 
-if [ -n "$old_service" ]; then
-    systemctl --user stop "$old_service"
-else
-    podman stop "$old_container"
-fi
-
 backup_dir=$(mktemp -d "$HOME/ps-printer-app-upgrade.XXXXXXXX")
 trial_name="ps-printer-app-trial-${backup_dir##*.}"
 trial_data="$trial_name-data"
@@ -520,11 +516,17 @@ printf '%s\n' "Old container: $old_container" "Old service: $old_service" \
     "Old spool volume: $old_spool" "Trial: $trial_name" > "$backup_dir/deployment.txt"
 printf 'Backup: %s\n' "$backup_dir"
 cat "$backup_dir/deployment.txt"
+
+if [ -n "$old_service" ]; then
+    systemctl --user stop "$old_service"
+else
+    podman stop "$old_container"
+fi
 ```
 
 Confirm no other container or host process writes to either volume.
-Keep the old service stopped throughout the trial. The backup directory records the original image and mounts alongside
-both archives. Keep it private because it may contain print data.
+Keep the old service stopped throughout the trial. Keep the backup
+directory private because it may contain print data.
 
 ```sh
 snapshot_volume() (
@@ -611,8 +613,10 @@ the two volume sources, and the pinned `$new_id` as the image. Keep
 podman container inspect --format '{{.Image}} {{range .Mounts}}{{if eq .Type "volume"}}{{println .Destination .Name}}{{end}}{{end}}' "$trial_name"
 ```
 
-Confirm the image ID and both volume names match the trial. Check the
-old queues and custom PPDs, save a queue change, and print a test
+Confirm the image ID and both volume names match the trial. An upgraded
+`ppd` directory may keep mode `0755` under your UID and GID instead of
+the image's `2775` and group `lp`. [Check that the app can write to it](#check-printing-discovery-and-persistence).
+Check the old queues and custom PPDs, save a queue change and print a test
 page. Restart with `systemctl --user restart "$trial_name.service"`
 or `podman restart "$trial_name"`. Verify the same queue UUIDs, the
 saved change, and a second test print. Keep the old deployment stopped
@@ -620,8 +624,11 @@ if you make the trial permanent.
 
 #### Roll back an upgrade
 
-Drain the trial and stop its unit or container. Use the **trial**
-name with `systemctl --user stop` or `podman stop`, respectively.
+If the trial is running, drain it and stop its unit or container. Use
+the **trial** name with `systemctl --user stop` or `podman stop`,
+respectively. If it never started, go straight to the original service
+or container. If the shell closed, substitute the names recorded in
+`deployment.txt` for the variables below.
 Keep its volumes if you need to recover settings or PPDs added since
 the backup.
 
@@ -770,24 +777,36 @@ docker run -d --pull=never --name ps-printer-app --network host --cap-drop=ALL \
 
 ### Copy-first upgrades with Docker
 
-Build the new image under a separate tag before stopping the old
-container, and drain its print jobs. Docker keeps volume data under
-`/var/lib/docker/volumes`, which only root can read, so the backup and
-restore steps use `sudo`. The old container, its image and both
-original volumes stay untouched for rollback.
+Run these steps on the local rootful Docker host as a regular user
+with Docker access. They assume GNU tar, two private local volumes,
+no user namespace remapping and a container that survives `docker stop`.
+For bind mounts, shared storage or volume plugins, use your storage
+provider's backup procedure. Reading the volume directories and
+restoring ownership require `sudo`.
 
-Start a separate shell with `sh` and paste the blocks of this section
-into it, as for the Podman upgrade. Set the old container name and the
-new image tag first:
+Build the new image under a separate tag, for example
+`docker build -f Containerfile -t ps-printer-app:trial .`. Record the
+queues and UUIDs, drain jobs and pause new submissions. Prevent automatic
+restarts and make sure no host process writes to either volume. Allow
+space for both archives and both copies.
+
+Start a separate `sh` and run one block at a time in that shell. Set the
+old container name and the new image tag. Save the printed backup path.
+Keep it private because the archives can contain print data.
 
 ```sh
 set -eu
 old_container=ps-printer-app
-new_image=ps-printer-app:local
+new_image=ps-printer-app:trial
 
+old_id=$(docker container inspect -f '{{.Id}}' "$old_container")
+if [ "$(docker container inspect -f '{{.HostConfig.AutoRemove}}' "$old_id")" != false ]; then
+    echo 'Rollback requires a persistent container. Check for --rm.' >&2
+    exit 1
+fi
+mounts=$(docker container inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Destination .Name}}{{end}}{{end}}' "$old_id")
 mounted_volume() {
-    docker container inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Destination .Name}}{{end}}{{end}}' "$old_container" |
-        awk -v path="$1" '$1 == path { print $2 }'
+    printf '%s\n' "$mounts" | awk -v path="$1" '$1 == path { print $2 }'
 }
 old_data=$(mounted_volume /var/lib/ps-printer-app)
 old_spool=$(mounted_volume /var/spool/ps-printer-app)
@@ -796,28 +815,65 @@ if [ -z "$old_data" ] || [ -z "$old_spool" ] || [ "$old_data" = "$old_spool" ]; 
     exit 1
 fi
 new_id=$(docker image inspect --format '{{.Id}}' "$new_image")
-docker stop "$old_container"
-
+old_image=$(docker container inspect -f '{{.Image}}' "$old_id")
+check_volumes() {
+    for volume in "$old_data" "$old_spool"; do
+        config=$(docker volume inspect -f '{{.Driver}} {{len .Options}}' "$volume")
+        if [ "$config" != 'local 0' ]; then
+            echo "Expected a plain local volume: $volume" >&2
+            exit 1
+        fi
+        users=$(docker ps --no-trunc -q --filter "volume=$volume")
+        if [ -n "$users" ] && [ "$users" != "$1" ]; then
+            echo "Volume in use: $volume" >&2
+            exit 1
+        fi
+    done
+}
+check_volumes "$old_id"
 backup_dir=$(mktemp -d "$HOME/ps-printer-app-docker-upgrade.XXXXXXXX")
 trial_name="ps-printer-app-trial-${backup_dir##*.}"
+names=$(docker ps -a --format '{{.Names}}')
+volumes=$(docker volume ls -q)
+if printf '%s\n' "$names" | grep -Fxq "$trial_name" ||
+   printf '%s\n' "$volumes" | grep -Fxq -e "$trial_name-data" -e "$trial_name-spool"; then
+    echo 'Trial container or volume already exists.' >&2
+    exit 1
+fi
+printf '%s\n' "Original: $old_container" "Old image: $old_image" \
+    "Data: $old_data" "Spool: $old_spool" "Trial: $trial_name" \
+    "New image: $new_id" > "$backup_dir/deployment.txt"
+printf 'Backup: %s\n' "$backup_dir"
+cat "$backup_dir/deployment.txt"
+sudo -v
+docker stop "$old_id"
+check_volumes ''
 for part in data spool; do
     if [ "$part" = data ]; then volume=$old_data; else volume=$old_spool; fi
     source=$(docker volume inspect --format '{{.Mountpoint}}' "$volume")
-    sudo tar --acls --xattrs --numeric-owner -cpf "$backup_dir/$part.tar" -C "$source" .
+    sudo tar --acls --xattrs --numeric-owner --one-file-system \
+        -cpf "$backup_dir/$part.tar" -C "$source" .
     docker volume create "$trial_name-$part"
     dest=$(docker volume inspect --format '{{.Mountpoint}}' "$trial_name-$part")
     sudo tar --acls --xattrs --numeric-owner --same-owner -xpf "$backup_dir/$part.tar" -C "$dest"
     sudo chown -R "$(id -u):$(id -g)" "$dest"
 done
-printf 'Backup: %s\nTrial: %s\n' "$backup_dir" "$trial_name"
+echo 'Both trial volumes are ready.'
 ```
 
-The `chown` gives the copies to the UID and GID that the new container
-runs with. Earlier images ran the application as UID 1001.
+**If a step fails**, stop here. Use `docker ps -a` and the names in
+`deployment.txt` if the shell exited. If the original is still running,
+leave it running. Otherwise, stop any running trial and restart the
+original with `docker start` and its saved name. A failed copy may leave
+partial volumes. Use a fresh pair for the next attempt.
 
-Start the trial with the same options as a first installation, plus
-the security option you selected for this host (AppArmor profile or
-SELinux type):
+Continue only after both copies are ready. The `chown` changes the
+copies to the UID and GID of the new container. The original volumes
+retain their ownership, including UID 1001 from earlier images.
+
+Before running the trial, add the same [AppArmor option](#rootful-docker-on-linux)
+or [SELinux type](#selinux-discovery) used for discovery on this host
+before the image ID. The example uses the runtime defaults otherwise.
 
 ```sh
 docker run -d --pull=never --name "$trial_name" --network host --cap-drop=ALL \
@@ -829,8 +885,10 @@ docker run -d --pull=never --name "$trial_name" --network host --cap-drop=ALL \
     "$new_id"
 ```
 
-Check the old queues, save a queue change and print a test page.
-Restart with `docker restart "$trial_name"` and check again.
+Check the old queues and UUIDs, save a queue change and
+[verify discovery and printing](#check-printing-discovery-and-persistence)
+using the trial name. Restart with `docker restart "$trial_name"` and
+check again, including the saved change.
 
 To roll back, stop the trial and start the old container on its
 original volumes:
@@ -840,9 +898,10 @@ docker stop "$trial_name"
 docker start "$old_container"
 ```
 
-To keep the trial, remove the old container once you've accepted the
-upgrade, and keep the backup directory until then. It may contain
-print data, so keep it private.
+After rollback, confirm that a new setting survives a restart and
+printing still works. Changes made during the trial stay on the copies.
+If you keep the trial, retain the old container, image, original
+volumes and archives until you have accepted the upgrade.
 
 ### Optional devices and PPDs
 
