@@ -293,6 +293,56 @@ new rules).
 You can edit the `/var/snap/ps-printer-app/common/cups/snmp.conf` file
 for configuring SNMP network printer discovery.
 
+The "Network Printer" entry on the "Add Printer" page only takes a
+host name or IP address and sends the jobs to port 9100 (socket). For
+a printer or print server which only accepts LPD/LPR jobs, and so also
+needs a queue name, add the printer on the command line with a
+`cups:lpd://` device URI:
+
+```
+ps-printer-app add -d PRINTERNAME -v cups:lpd://HOST/QUEUE -m DRIVER
+```
+
+`ps-printer-app drivers` lists the values for `DRIVER`. After that the
+printer appears in the web interface and you can configure it there as
+usual.
+
+Some manufacturer PPD files call an extra filter in a `*cupsFilter`
+line, for example to add user authentication or account tracking:
+
+```
+*cupsFilter: "application/vnd.cups-postscript 0 KMbeuEmpPS.pl"
+```
+
+The Snap's own filter directory is read-only, so install such a
+filter in `/var/snap/ps-printer-app/common/filter/`, owned by root and
+not writable by group or others:
+
+```
+sudo mkdir -p /var/snap/ps-printer-app/common/filter
+sudo install -o root -g root -m 0755 KMbeuEmpPS.pl /var/snap/ps-printer-app/common/filter/
+```
+
+Then change the `*cupsFilter` line of the PPD file to the absolute
+path of the filter before you add the PPD:
+
+```
+*cupsFilter: "application/vnd.cups-postscript 0 /var/snap/ps-printer-app/common/filter/KMbeuEmpPS.pl"
+```
+
+The filter runs inside the Snap, so it can only use programs which
+the Snap and its base snap contain, not programs installed on the
+host system. Shell scripts work. Perl scripts work only on Snap
+builds whose base snap contains Perl (core22 does, core26 does not).
+
+Without the filter the PPD file still works: jobs print with the
+options of the PPD file, but without the extra features of the filter.
+The "Add PPD files" page shows the results of a PPD file check, for
+example "Missing cupsFilter file", missing translation strings, or
+"wrong capitalization" for a filter with an absolute path. The PPD
+file is still added if it can be loaded; it then appears in the driver
+list marked "USER-ADDED".
+
 ## CLOUD-NATIVE OCI CONTAINER & SYSTEMD QUADLET
 
 Build from the root of this checkout on Linux. Choose **one** of the
@@ -847,7 +897,7 @@ SELinux host and on Ubuntu with Docker.
 
 ## THE ROCK (OCI CONTAINER IMAGE)
 
-### Install from DockerHub
+### Install from the GitHub Container Registry
 
 #### Prerequisites
 
@@ -855,10 +905,7 @@ SELinux host and on Ubuntu with Docker.
 
 #### Step-by-Step Guide
 
-You can pull the `ps-printer-app` Docker image from either the GitHub Container Registry or Docker Hub.
-
-**From GitHub Container Registry** <br>
-To pull the image from the GitHub Container Registry, run the following command:
+To pull the `ps-printer-app` image from the GitHub Container Registry, run the following command:
 ```sh
   sudo docker pull ghcr.io/openprinting/ps-printer-app:latest
 ```
@@ -878,29 +925,6 @@ To run the container after pulling the image from the GitHub Container Registry,
       -v /dev/bus/usb:/dev/bus/usb:ro \
       --device-cgroup-rule='c 189:* rmw' \
       ghcr.io/openprinting/ps-printer-app:latest
-```
-
-**From Docker Hub** <br>
-Alternatively, you can pull the image from Docker Hub, by running:
-```sh
-  sudo docker pull openprinting/ps-printer-app
-```
-
-Create a Docker volume:
-```sh
-  sudo docker volume create ps-printer-app
-```
-
-To run the container after pulling the image from Docker Hub, use:
-```sh
-  sudo docker run -d \
-      --name ps-printer-app \
-      --network host \
-      -e PORT=<port> \
-      -v ps-printer-app:/var/lib/ps-printer-app \
-      -v /dev/bus/usb:/dev/bus/usb:ro \
-      --device-cgroup-rule='c 189:* rmw' \
-      openprinting/ps-printer-app:latest
 ```
 
 - `PORT` is an optional environment variable used to start the printer-app on a specified port. If not provided, it will start on the default port 8000 or, if port 8000 is busy, on 8001 and so on.
