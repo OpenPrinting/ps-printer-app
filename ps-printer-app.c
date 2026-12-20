@@ -116,8 +116,13 @@ main(int  argc,				// I - Number of command-line arguments
 #else
   spooling_conversions = cupsArrayNew(NULL, NULL);
 #endif
-  cupsArrayAdd(spooling_conversions, (void *)&PR_CONVERT_PS_TO_PS);
-  cupsArrayAdd(spooling_conversions, (void *)&PR_CONVERT_PDF_TO_PS);
+  if (!spooling_conversions ||
+      !cupsArrayAdd(spooling_conversions, (void *)&PR_CONVERT_PS_TO_PS) ||
+      !cupsArrayAdd(spooling_conversions, (void *)&PR_CONVERT_PDF_TO_PS))
+  {
+    fprintf(stderr, "%s: Unable to allocate memory.\n", SYSTEM_PACKAGE_NAME);
+    return (1);
+  }
 
   // Array of stream formats, most desirables first
 #if CUPS_VERSION_MAJOR >= 3
@@ -125,7 +130,12 @@ main(int  argc,				// I - Number of command-line arguments
 #else
   stream_formats = cupsArrayNew(NULL, NULL);
 #endif
-  cupsArrayAdd(stream_formats, (void *)&PR_STREAM_POSTSCRIPT);
+  if (!stream_formats ||
+      !cupsArrayAdd(stream_formats, (void *)&PR_STREAM_POSTSCRIPT))
+  {
+    fprintf(stderr, "%s: Unable to allocate memory.\n", SYSTEM_PACKAGE_NAME);
+    return (1);
+  }
 
   // Configuration record of the PostScript Printer Application
   pr_printer_app_config_t printer_app_config =
