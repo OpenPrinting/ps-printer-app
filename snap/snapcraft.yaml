@@ -36,6 +36,19 @@ apps:
   ps-printer-app:
     command: scripts/run-ps-printer-app
     plugs: [avahi-control, home, network, network-bind, raw-usb]
+  foomatic-hash:
+    # Create hashes for user-added PPD files which use foomatic-rip,
+    # see the README
+    command: usr/bin/foomatic-hash
+    plugs: [home]
+
+# foomatic-rip only runs the command lines and options of PPD files
+# whose hashes it finds in $(datadir)/foomatic/hashes.d and
+# $(sysconfdir)/foomatic/hashes.d. We build it with datadir=/usr/share
+# and make the hashes of the PPDs included in the Snap appear there.
+layout:
+  /usr/share/foomatic:
+    bind: $SNAP/usr/share/foomatic
 
 parts:
   pappl:
@@ -461,11 +474,17 @@ parts:
     override-build: |
       set -eux
       ./autogen.sh
-      ./configure --disable-mutool
+      # foomatic-rip only accepts PPD command lines and options whose
+      # hashes are in $(datadir)/foomatic/hashes.d (hashes of the PPDs
+      # in the Snap, see the "layout" above) or in
+      # $(sysconfdir)/foomatic/hashes.d (hashes of user-added PPDs)
+      ./configure --disable-mutool --datadir=/usr/share --sysconfdir=/var/snap/ps-printer-app/common
       make foomatic-rip
+      make foomatic-hash
       make pdftops
       mkdir -p $CRAFT_PART_INSTALL
       cp foomatic-rip $CRAFT_PART_INSTALL
+      cp foomatic-hash $CRAFT_PART_INSTALL
       cp pdftops $CRAFT_PART_INSTALL
       #craftctl default
     build-packages:
@@ -480,6 +499,7 @@ parts:
       - poppler-utils
     organize:
       foomatic-rip: usr/lib/ps-printer-app/filter/foomatic-rip
+      foomatic-hash: usr/bin/foomatic-hash
       pdftops: usr/lib/ps-printer-app/filter/pdftops
     prime:
       - -etc/fonts
@@ -496,6 +516,7 @@ parts:
       - usr/lib/*/lib*.so*
       - usr/lib/*/nss
       - usr/bin/pdftops
+      - usr/bin/foomatic-hash
       - usr/lib/ps-printer-app
       # Reported unused by snapcraft linter
       - -usr/lib/*/libcairo.*
@@ -559,6 +580,15 @@ parts:
       # Correct common errors in PPD files: "*CloseUI" without ':' and
       # "*1284DeviceId" instead of "*1284DeviceID"
       for f in `find db/source/PPD -name '*.ppd'`; do perl -p -i -e 's/^\*CloseUI(\s+)/*CloseUI:\1/' $f; perl -p -i -e 's/\*1284DeviceId/*1284DeviceID/' $f; done
+      # Hashes of the foomatic-rip command lines and options of these
+      # PPDs. foomatic-hash only accepts file names with [A-Za-z0-9._-/],
+      # so each PPD is copied to a temporary file first.
+      mkdir -p $CRAFT_PART_INSTALL/usr/share/foomatic/hashes.d
+      { grep -rlZ --include='*.ppd' '^\*Foomatic' db/source/PPD || :; } | \
+        LD_LIBRARY_PATH="$CRAFT_STAGE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+        xargs -0 -r -n1 sh -c 'cp "$4" "$2/hash-tmp.ppd" && "$1/usr/bin/foomatic-hash" --ppd "$2/hash-tmp.ppd" "$2/foomatic-values.txt" "$3"' \
+          sh "$CRAFT_STAGE" "$CRAFT_PART_BUILD" $CRAFT_PART_INSTALL/usr/share/foomatic/hashes.d/foomatic-db.hashes
+      rm -f $CRAFT_PART_BUILD/hash-tmp.ppd
       # Compress the PostScript PPDs in a self-extracting archive
       $CRAFT_STAGE/bin/pyppd -v -o $CRAFT_PART_INSTALL/foomatic-ps-ppds db/source/PPD
       craftctl default
@@ -575,13 +605,15 @@ parts:
     stage:
       - usr/bin
       - usr/share/ppd
+      - usr/share/foomatic
     prime:
       - usr/bin/xz
       - -usr/bin/pdb3
       - -usr/bin/pydoc3
       - -usr/bin/pygettext3
       - usr/share/ppd
-    after: [pyppd]
+      - usr/share/foomatic
+    after: [pyppd, cups-filters]
 
   hplip:
     # We need only the PostScript printer PPD files and the hpps
@@ -626,6 +658,15 @@ parts:
       # Correct common errors in PPD files: "*CloseUI" without ':' and
       # "*1284DeviceId" instead of "*1284DeviceID"
       for f in `find prnt/ps -name '*.ppd'`; do perl -p -i -e 's/^\*CloseUI(\s+)/*CloseUI:\1/' $f; perl -p -i -e 's/\*1284DeviceId/*1284DeviceID/' $f; done
+      # Hashes of the foomatic-rip command lines and options of these
+      # PPDs. foomatic-hash only accepts file names with [A-Za-z0-9._-/],
+      # so each PPD is copied to a temporary file first.
+      mkdir -p $CRAFT_PART_INSTALL/usr/share/foomatic/hashes.d
+      { grep -rlZ --include='*.ppd' '^\*Foomatic' prnt/ps || :; } | \
+        LD_LIBRARY_PATH="$CRAFT_STAGE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+        xargs -0 -r -n1 sh -c 'cp "$4" "$2/hash-tmp.ppd" && "$1/usr/bin/foomatic-hash" --ppd "$2/hash-tmp.ppd" "$2/foomatic-values.txt" "$3"' \
+          sh "$CRAFT_STAGE" "$CRAFT_PART_BUILD" $CRAFT_PART_INSTALL/usr/share/foomatic/hashes.d/hplip.hashes
+      rm -f $CRAFT_PART_BUILD/hash-tmp.ppd
       # Compress the PostScript PPDs in a self-extracting archive
       $CRAFT_STAGE/bin/pyppd -v -o $CRAFT_PART_INSTALL/hplip-ps-ppds prnt/ps
       craftctl default
@@ -642,6 +683,7 @@ parts:
     stage:
       - usr/bin
       - usr/share/ppd
+      - usr/share/foomatic
       - usr/lib/ps-printer-app
     prime:
       - usr/bin/xz
@@ -649,8 +691,9 @@ parts:
       - -usr/bin/pydoc3
       - -usr/bin/pygettext3
       - usr/share/ppd
+      - usr/share/foomatic
       - usr/lib/ps-printer-app
-    after: [cups, pyppd]
+    after: [cups, pyppd, cups-filters]
 
   python3:
     # The built-in PPD collections (usr/share/ppd/foomatic-ps-ppds and
