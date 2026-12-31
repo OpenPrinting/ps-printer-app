@@ -1,0 +1,26 @@
+name: OCI Container Build and Smoke Test
+
+on:
+  push:
+    branches:
+      - feature/cloud-native-oci
+      - master
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Build OCI Image & Smoke Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and smoke-test the PostScript image
+        uses: OpenPrinting/pappl-retrofit/.github/actions/oci-build-smoke@b1e4a4e72a52506ba94b42a09f157d2596f5b328
+        with:
+          image-tag: ps-printer-app:test
+          hostname: ps-smoke
